@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn directories_come_first_and_carry_the_branch_their_children_hang_off() {
         let lines = drawn(&[
-            ("repo.kdl", Change::Updated(String::new())),
+            ("buildc.kdl", Change::Updated(String::new())),
             (
                 "modules/mine/module.kdl",
                 Change::Updated("rewritten by hand".into()),
@@ -144,7 +144,7 @@ mod tests {
                 "│   └── mine/",
                 "│       └── ~ module.kdl",
                 "├── + README.md",
-                "└── ~ repo.kdl",
+                "└── ~ buildc.kdl",
             ]
         );
         assert_eq!(lines[0].1, "");
