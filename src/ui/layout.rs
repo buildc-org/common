@@ -55,19 +55,19 @@ pub(crate) fn laid_out(
     };
     let mut width = visible
         .iter()
-        .map(|row| fields[*row].label().chars().count())
+        .map(|row| fields[*row].label.chars().count())
         .max()
         .unwrap_or(0);
     let labels = width;
     for row in visible {
-        if let Field::Table { rows, .. } = &fields[*row] {
+        if let Kind::Table { rows, .. } = &fields[*row].kind {
             for cells in rows {
                 width = width.max(cells.first().map_or(0, |cell| cell.text.chars().count()));
             }
         }
     }
     for row in visible {
-        if let Field::Table { widths, .. } = &fields[*row] {
+        if let Kind::Table { widths, .. } = &fields[*row].kind {
             if !widths.is_empty() {
                 let fixed: usize =
                     widths.iter().sum::<usize>() + 2 * widths.len().saturating_sub(1);
@@ -75,6 +75,35 @@ pub(crate) fn laid_out(
             }
         }
     }
+    let annotated: Vec<&Field> = visible
+        .iter()
+        .map(|row| &fields[*row])
+        .filter(|field| {
+            field
+                .annotation()
+                .is_some_and(|held| !held.columns.is_empty())
+        })
+        .collect();
+    let value_width = annotated
+        .iter()
+        .map(|field| drawn_width(field))
+        .max()
+        .unwrap_or(0);
+    let note_widths: Vec<usize> = (0..annotated
+        .iter()
+        .filter_map(|field| field.annotation())
+        .map(|held| held.columns.len())
+        .max()
+        .unwrap_or(0))
+        .map(|column| {
+            annotated
+                .iter()
+                .filter_map(|field| field.annotation()?.columns.get(column))
+                .map(|cell| cell.text.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     let mut lines: Vec<Line<'static>> = Vec::new();
     for (at, line) in header.iter().enumerate() {
         match line {
@@ -155,7 +184,7 @@ pub(crate) fn laid_out(
             )));
         }
         let field = &fields[*row];
-        if matches!(field, Field::Gap) {
+        if matches!(field.kind, Kind::Gap) {
             lines.push(Line::default());
             rows_began = true;
             continue;
@@ -176,15 +205,14 @@ pub(crate) fn laid_out(
             false if field.answerable() => Style::new(),
             false => Style::new().dim(),
         };
-        if let Field::Table {
-            label,
+        if let Kind::Table {
             column,
             headings,
             widths: fixed,
             rows,
             cursor: table_cursor,
             ..
-        } = field
+        } = &field.kind
         {
             let heads: Vec<&str> = headings.iter().map(String::as_str).collect();
             let widths = match fixed.is_empty() {
@@ -205,7 +233,7 @@ pub(crate) fn laid_out(
                     label_style,
                 ),
                 Span::styled(format!("{glyph}  "), status),
-                Span::styled(format!("{label:<width$}"), label_style),
+                Span::styled(format!("{:<width$}", field.label), label_style),
             ]));
             lines.push(Line::from(vec![
                 Span::raw("     "),
@@ -246,32 +274,56 @@ pub(crate) fn laid_out(
                 label_style,
             ),
             Span::styled(format!("{glyph}  "), status),
-            Span::styled(format!("{:<width$}  ", field.label()), label_style),
+            Span::styled(format!("{:<width$}  ", field.label), label_style),
         ];
-        if !matches!(field, Field::Pick { always: true, .. }) {
-            let shows_hint = matches!(
-                field,
-                Field::Text {
+        if !matches!(field.kind, Kind::Pick { always: true, .. }) {
+            let shows_hint = (matches!(
+                &field.kind,
+                Kind::Text {
                     value: stored,
                     placeholder,
                     default,
                     ..
                 } if stored.is_empty() && (placeholder.is_some() || default.is_some())
-            ) && !editing;
-            row.push(match field {
-                Field::Secret { alert: true, .. } => Span::styled(value, Style::new().fg(ALERT)),
-                Field::Text { .. } if shows_hint => Span::styled(value, Style::new().dim()),
-                Field::Text { .. }
-                | Field::Secret { .. }
-                | Field::Pick { .. }
-                | Field::Measure { .. }
-                | Field::Fixed { .. }
-                | Field::Action { .. }
-                | Field::Gap
-                | Field::Table { .. } => Span::raw(value),
+            ) || matches!(
+                &field.kind,
+                Kind::Secret {
+                    value: stored,
+                    placeholder: Some(_),
+                    ..
+                } | Kind::Action {
+                    value: stored,
+                    placeholder: Some(_),
+                } if stored.is_empty()
+            ) || matches!(
+                &field.kind,
+                Kind::Pick {
+                    at: None,
+                    placeholder: Some(_),
+                    ..
+                }
+            )) && !editing;
+            row.push(match &field.kind {
+                Kind::Secret { alert: true, .. } => Span::styled(value, Style::new().fg(ALERT)),
+                Kind::Text { .. }
+                | Kind::Secret { .. }
+                | Kind::Action { .. }
+                | Kind::Pick { .. }
+                    if shows_hint =>
+                {
+                    Span::styled(value, Style::new().dim())
+                }
+                Kind::Text { .. }
+                | Kind::Secret { .. }
+                | Kind::Pick { .. }
+                | Kind::Measure { .. }
+                | Kind::Fixed { .. }
+                | Kind::Action { .. }
+                | Kind::Gap
+                | Kind::Table { .. } => Span::raw(value),
             });
         }
-        if let Field::Measure { unit, .. } = field {
+        if let Kind::Measure { unit, .. } = &field.kind {
             row.push(Span::styled(format!(" {unit}"), Style::new().dim()));
         }
         if editing {
@@ -281,17 +333,58 @@ pub(crate) fn laid_out(
                 Style::new().fg(blend(caret as usize % CARET_STEPS, CARET_STEPS)),
             ));
         }
+        let columns = field
+            .annotation()
+            .map_or(&[][..], |held| held.columns.as_slice());
+        if !columns.is_empty() && !matches!(field.kind, Kind::Pick { always: true, .. }) {
+            let used: usize = row
+                .iter()
+                .skip(3)
+                .map(|span| span.content.chars().count())
+                .sum();
+            let mut tail = " ".repeat(value_width.saturating_sub(used) + 2);
+            for (column, cell) in columns.iter().enumerate() {
+                if column > 0 {
+                    tail.push_str("  ");
+                }
+                let wide = note_widths.get(column).copied().unwrap_or(0);
+                row.push(Span::raw(std::mem::take(&mut tail)));
+                row.push(Span::styled(
+                    format!("{:<wide$}", cell.text),
+                    match cell.set {
+                        true => Style::new(),
+                        false => Style::new().dim(),
+                    },
+                ));
+            }
+        }
+        if field.is_disabled() {
+            // The cursor mark keeps its highlight on a disabled row.
+            for span in row.iter_mut().skip(1) {
+                span.style = Style::new().dim();
+            }
+        }
         lines.push(Line::from(row));
         rows_began = true;
         if here {
             focus = field_at;
         }
-        let Field::Pick {
+        let about = field.annotation().and_then(|held| held.about.as_deref());
+        if let Some(about) = about.filter(|_| here && open.is_none()) {
+            let indent = 5 + width + 2;
+            for line in table::wrap(about, form_room().saturating_sub(indent)) {
+                lines.push(Line::from(Span::styled(
+                    format!("{:indent$}{line}", ""),
+                    Style::new().dim(),
+                )));
+            }
+        }
+        let Kind::Pick {
             options,
             at,
             always,
             ..
-        } = field
+        } = &field.kind
         else {
             continue;
         };
@@ -370,11 +463,10 @@ pub(crate) fn laid_out(
         let on_actions = cursor == visible.len();
         let mut buttons: Vec<Span<'static>> = Vec::new();
         for (n, action) in actions.iter().enumerate() {
-            let style = match (n == 0 && blocked.is_some(), on_actions && n == button) {
-                (true, true) => Style::new().dim().reversed(),
-                (true, false) => Style::new().dim(),
-                (false, true) => Style::new().fg(HIGHLIGHT).bold().reversed(),
-                (false, false) => Style::new(),
+            // A blocked first action keeps its normal style. Choosing it shows why it is blocked.
+            let style = match on_actions && n == button {
+                true => Style::new().fg(HIGHLIGHT).bold().reversed(),
+                false => Style::new(),
             };
             buttons.push(Span::styled(format!("  {action}  "), style));
             buttons.push(Span::raw(" "));
@@ -417,4 +509,18 @@ fn refusing(lines: &mut Vec<Line<'static>>, why: &str, indent: &str) {
             Style::new().dim(),
         )));
     }
+}
+
+fn drawn_width(field: &Field) -> usize {
+    let unit = match &field.kind {
+        Kind::Measure { unit, .. } => unit.chars().count() + 1,
+        Kind::Text { .. }
+        | Kind::Secret { .. }
+        | Kind::Pick { .. }
+        | Kind::Fixed { .. }
+        | Kind::Action { .. }
+        | Kind::Table { .. }
+        | Kind::Gap => 0,
+    };
+    field.shown().chars().count() + unit
 }

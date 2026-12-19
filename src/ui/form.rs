@@ -12,41 +12,52 @@ use ratatui::crossterm::event::KeyCode;
 use ratatui::layout::Rect;
 use ratatui::Frame;
 
-pub enum Field {
+#[derive(Clone, Default)]
+pub(crate) struct Annotation {
+    pub(crate) columns: Vec<Cell>,
+    pub(crate) about: Option<String>,
+    pub(crate) optional: bool,
+    pub(crate) disabled: bool,
+}
+
+pub struct Field {
+    pub label: String,
+    pub kind: Kind,
+    pub(crate) annotation: Annotation,
+}
+
+pub enum Kind {
     Text {
-        label: String,
         value: String,
         placeholder: Option<String>,
         default: Option<String>,
+        change: bool,
     },
     Secret {
-        label: String,
         value: String,
         alert: bool,
+        placeholder: Option<String>,
     },
     Pick {
-        label: String,
         options: Vec<Choice>,
         at: Option<usize>,
         change: bool,
         always: bool,
+        placeholder: Option<String>,
     },
     Measure {
-        label: String,
         value: String,
         unit: String,
     },
     Fixed {
-        label: String,
         value: String,
     },
     Action {
-        label: String,
         value: String,
+        placeholder: Option<String>,
     },
     Gap,
     Table {
-        label: String,
         column: String,
         headings: Vec<String>,
         widths: Vec<usize>,
@@ -60,20 +71,93 @@ pub enum Field {
 }
 
 impl Field {
-    pub fn text(label: &str, value: &str) -> Self {
-        Self::Text {
+    fn of(label: &str, kind: Kind) -> Self {
+        Self {
             label: label.to_string(),
-            value: value.to_string(),
-            placeholder: None,
-            default: None,
+            kind,
+            annotation: Annotation::default(),
         }
     }
 
-    /// Every field other than a text row ignores the placeholder.
+    pub fn text(label: &str, value: &str) -> Self {
+        Self::of(
+            label,
+            Kind::Text {
+                value: value.to_string(),
+                placeholder: None,
+                default: None,
+                change: false,
+            },
+        )
+    }
+
+    /// The form returns `Filled::Changed` when the user leaves the row with a changed value.
+    pub fn text_change(label: &str, value: &str) -> Self {
+        Self::of(
+            label,
+            Kind::Text {
+                value: value.to_string(),
+                placeholder: None,
+                default: None,
+                change: true,
+            },
+        )
+    }
+
+    pub fn columns(mut self, cells: Vec<Cell>) -> Self {
+        if let Some(held) = self.annotation_mut() {
+            held.columns = cells;
+        }
+        self
+    }
+
+    pub fn about(mut self, about: &str) -> Self {
+        if let Some(held) = self.annotation_mut() {
+            held.about = Some(about.to_string());
+        }
+        self
+    }
+
+    /// An empty value counts as answered.
+    pub fn optional(mut self) -> Self {
+        if let Some(held) = self.annotation_mut() {
+            held.optional = true;
+        }
+        self
+    }
+
+    pub fn disabled(mut self) -> Self {
+        if let Some(held) = self.annotation_mut() {
+            held.disabled = true;
+        }
+        self
+    }
+
+    pub fn is_disabled(&self) -> bool {
+        self.annotation().is_some_and(|held| held.disabled)
+    }
+
+    pub(crate) fn annotation(&self) -> Option<&Annotation> {
+        (!matches!(self.kind, Kind::Table { .. } | Kind::Gap)).then_some(&self.annotation)
+    }
+
+    fn annotation_mut(&mut self) -> Option<&mut Annotation> {
+        (!matches!(self.kind, Kind::Table { .. } | Kind::Gap)).then_some(&mut self.annotation)
+    }
+
     pub fn placeholder(mut self, placeholder: &str) -> Self {
-        if let Self::Text {
+        if let Kind::Text {
             placeholder: held, ..
-        } = &mut self
+        }
+        | Kind::Secret {
+            placeholder: held, ..
+        }
+        | Kind::Action {
+            placeholder: held, ..
+        }
+        | Kind::Pick {
+            placeholder: held, ..
+        } = &mut self.kind
         {
             *held = Some(placeholder.to_string());
         }
@@ -83,79 +167,99 @@ impl Field {
     /// If the user leaves the text row empty, then the form answers with this default.
     /// Every other field ignores it.
     pub fn default_value(mut self, default: &str) -> Self {
-        if let Self::Text { default: held, .. } = &mut self {
+        if let Kind::Text { default: held, .. } = &mut self.kind {
             *held = Some(default.to_string());
         }
         self
     }
 
     pub fn secret(label: &str, value: &str) -> Self {
-        Self::Secret {
-            label: label.to_string(),
-            value: value.to_string(),
-            alert: false,
-        }
+        Self::of(
+            label,
+            Kind::Secret {
+                value: value.to_string(),
+                alert: false,
+                placeholder: None,
+            },
+        )
     }
 
     pub fn pick(label: &str, options: Vec<Choice>, at: Option<usize>) -> Self {
-        Self::Pick {
-            label: label.to_string(),
-            options,
-            at,
-            change: false,
-            always: false,
-        }
+        Self::of(
+            label,
+            Kind::Pick {
+                options,
+                at,
+                change: false,
+                always: false,
+                placeholder: None,
+            },
+        )
     }
 
+    /// The form returns `Filled::Changed` when the user leaves the row with a changed value.
     pub fn pick_change(label: &str, options: Vec<Choice>, at: Option<usize>) -> Self {
-        Self::Pick {
-            label: label.to_string(),
-            options,
-            at,
-            change: true,
-            always: false,
-        }
+        Self::of(
+            label,
+            Kind::Pick {
+                options,
+                at,
+                change: true,
+                always: false,
+                placeholder: None,
+            },
+        )
     }
 
     pub fn radio(label: &str, options: Vec<Choice>, at: Option<usize>) -> Self {
-        Self::Pick {
-            label: label.to_string(),
-            options,
-            at,
-            change: true,
-            always: true,
-        }
+        Self::of(
+            label,
+            Kind::Pick {
+                options,
+                at,
+                change: true,
+                always: true,
+                placeholder: None,
+            },
+        )
     }
 
     pub fn measure(label: &str, value: &str, unit: &str) -> Self {
-        Self::Measure {
-            label: label.to_string(),
-            value: value.to_string(),
-            unit: unit.to_string(),
-        }
+        Self::of(
+            label,
+            Kind::Measure {
+                value: value.to_string(),
+                unit: unit.to_string(),
+            },
+        )
     }
 
     pub fn fixed(label: &str, value: &str) -> Self {
-        Self::Fixed {
-            label: label.to_string(),
-            value: value.to_string(),
-        }
+        Self::of(
+            label,
+            Kind::Fixed {
+                value: value.to_string(),
+            },
+        )
     }
 
     pub fn action(label: &str, value: &str) -> Self {
-        Self::Action {
-            label: label.to_string(),
-            value: value.to_string(),
-        }
+        Self::of(
+            label,
+            Kind::Action {
+                value: value.to_string(),
+                placeholder: None,
+            },
+        )
     }
 
     pub fn gap() -> Self {
-        Self::Gap
+        Self::of("", Kind::Gap)
     }
 
     #[expect(
         clippy::too_many_arguments,
-        reason = "each parameter fills one field of `Field::Table`"
+        reason = "each parameter fills one field of `Kind::Table`"
     )]
     pub fn table(
         label: &str,
@@ -169,34 +273,41 @@ impl Field {
         focused: bool,
         chosen: bool,
     ) -> Self {
-        Self::Table {
-            label: label.to_string(),
-            column: column.to_string(),
-            headings: headings.iter().map(|heading| heading.to_string()).collect(),
-            widths: widths.to_vec(),
-            cursor: cursor.min(rows.len().saturating_sub(1)),
-            focused,
-            rows,
-            selectable,
-            menus,
-            chosen,
-        }
+        Self::of(
+            label,
+            Kind::Table {
+                column: column.to_string(),
+                headings: headings.iter().map(|heading| heading.to_string()).collect(),
+                widths: widths.to_vec(),
+                cursor: cursor.min(rows.len().saturating_sub(1)),
+                focused,
+                rows,
+                selectable,
+                menus,
+                chosen,
+            },
+        )
     }
 
     fn answered(&self) -> bool {
-        match self {
-            Self::Table { chosen, .. } => *chosen,
-            Self::Pick { at, .. } => at.is_some(),
-            Self::Text { .. }
-            | Self::Secret { .. }
-            | Self::Measure { .. }
-            | Self::Fixed { .. }
-            | Self::Action { .. }
-            | Self::Gap => !self.value().is_empty(),
+        match &self.kind {
+            Kind::Table { chosen, .. } => *chosen,
+            Kind::Pick { at, .. } => at.is_some(),
+            Kind::Text { .. }
+            | Kind::Secret { .. }
+            | Kind::Measure { .. }
+            | Kind::Fixed { .. }
+            | Kind::Action { .. }
+            | Kind::Gap => {
+                !self.value().is_empty() || self.annotation().is_some_and(|held| held.optional)
+            }
         }
     }
 
     pub(crate) fn status(&self) -> (bool, &'static str) {
+        if self.is_disabled() {
+            return (true, "\u{00b7}");
+        }
         match self.answered() {
             true => (true, "\u{2713}"),
             false => (false, "?"),
@@ -204,50 +315,51 @@ impl Field {
     }
 
     pub(crate) fn answerable(&self) -> bool {
-        !matches!(self, Self::Fixed { .. } | Self::Gap)
-    }
-
-    pub(crate) fn label(&self) -> &str {
-        match self {
-            Self::Text { label, .. }
-            | Self::Secret { label, .. }
-            | Self::Pick { label, .. }
-            | Self::Measure { label, .. }
-            | Self::Fixed { label, .. }
-            | Self::Action { label, .. }
-            | Self::Table { label, .. } => label,
-            Self::Gap => "",
-        }
+        !matches!(self.kind, Kind::Fixed { .. } | Kind::Gap)
     }
 
     pub fn value(&self) -> String {
-        match self {
-            Self::Text { value, default, .. } => match value.is_empty() {
+        match &self.kind {
+            Kind::Text { value, default, .. } => match value.is_empty() {
                 true => default.clone().unwrap_or_default(),
                 false => value.clone(),
             },
-            Self::Secret { value, .. }
-            | Self::Measure { value, .. }
-            | Self::Fixed { value, .. }
-            | Self::Action { value, .. } => value.clone(),
-            Self::Pick { options, at, .. } => at
+            Kind::Secret { value, .. }
+            | Kind::Measure { value, .. }
+            | Kind::Fixed { value, .. }
+            | Kind::Action { value, .. } => value.clone(),
+            Kind::Pick { options, at, .. } => at
                 .and_then(|at| options.get(at))
                 .map(|choice| choice.label.clone())
                 .unwrap_or_default(),
-            Self::Table { .. } | Self::Gap => String::new(),
+            Kind::Table { .. } | Kind::Gap => String::new(),
         }
     }
 
     pub(crate) fn shown(&self) -> String {
-        match self {
-            Self::Secret { value, .. } if !revealed() && !value.is_empty() => {
+        match &self.kind {
+            Kind::Secret { value, .. } if !revealed() && !value.is_empty() => {
                 "*".repeat(value.chars().count())
             }
-            Self::Measure { value, .. } => match value.parse::<f64>() {
+            Kind::Secret {
+                value,
+                placeholder: Some(placeholder),
+                ..
+            } if value.is_empty() => placeholder.clone(),
+            Kind::Action {
+                value,
+                placeholder: Some(placeholder),
+            } if value.is_empty() => placeholder.clone(),
+            Kind::Pick {
+                at: None,
+                placeholder: Some(placeholder),
+                ..
+            } => placeholder.clone(),
+            Kind::Measure { value, .. } => match value.parse::<f64>() {
                 Ok(number) => format!("{number:.1}"),
                 Err(_) => value.clone(),
             },
-            Self::Text {
+            Kind::Text {
                 value,
                 placeholder,
                 default,
@@ -259,51 +371,51 @@ impl Field {
                     .unwrap_or_default(),
                 false => value.clone(),
             },
-            Self::Table { .. } => String::new(),
-            Self::Secret { .. }
-            | Self::Pick { .. }
-            | Self::Fixed { .. }
-            | Self::Action { .. }
-            | Self::Gap => self.value(),
+            Kind::Table { .. } => String::new(),
+            Kind::Secret { .. }
+            | Kind::Pick { .. }
+            | Kind::Fixed { .. }
+            | Kind::Action { .. }
+            | Kind::Gap => self.value(),
         }
     }
 
     pub(crate) fn typing(&self) -> String {
-        match self {
-            Self::Secret { value, .. } if !revealed() => "*".repeat(value.chars().count()),
-            Self::Measure { value, .. } | Self::Text { value, .. } => value.clone(),
-            Self::Secret { .. }
-            | Self::Pick { .. }
-            | Self::Fixed { .. }
-            | Self::Action { .. }
-            | Self::Gap
-            | Self::Table { .. } => self.value(),
+        match &self.kind {
+            Kind::Secret { value, .. } if !revealed() => "*".repeat(value.chars().count()),
+            Kind::Measure { value, .. } | Kind::Text { value, .. } => value.clone(),
+            Kind::Secret { .. }
+            | Kind::Pick { .. }
+            | Kind::Fixed { .. }
+            | Kind::Action { .. }
+            | Kind::Gap
+            | Kind::Table { .. } => self.value(),
         }
     }
 
     pub(crate) fn push(&mut self, letter: char) {
-        match self {
-            Self::Text { value, .. } | Self::Secret { value, .. } => value.push(letter),
-            Self::Measure { value, .. } if letter.is_ascii_digit() => value.push(letter),
-            Self::Measure { .. }
-            | Self::Pick { .. }
-            | Self::Fixed { .. }
-            | Self::Action { .. }
-            | Self::Table { .. }
-            | Self::Gap => {}
+        match &mut self.kind {
+            Kind::Text { value, .. } | Kind::Secret { value, .. } => value.push(letter),
+            Kind::Measure { value, .. } if letter.is_ascii_digit() => value.push(letter),
+            Kind::Measure { .. }
+            | Kind::Pick { .. }
+            | Kind::Fixed { .. }
+            | Kind::Action { .. }
+            | Kind::Table { .. }
+            | Kind::Gap => {}
         }
     }
 
     pub(crate) fn pop(&mut self) {
-        match self {
-            Self::Text { value, .. } | Self::Secret { value, .. } | Self::Measure { value, .. } => {
+        match &mut self.kind {
+            Kind::Text { value, .. } | Kind::Secret { value, .. } | Kind::Measure { value, .. } => {
                 value.pop();
             }
-            Self::Pick { .. }
-            | Self::Fixed { .. }
-            | Self::Action { .. }
-            | Self::Table { .. }
-            | Self::Gap => {}
+            Kind::Pick { .. }
+            | Kind::Fixed { .. }
+            | Kind::Action { .. }
+            | Kind::Table { .. }
+            | Kind::Gap => {}
         }
     }
 }
@@ -346,6 +458,20 @@ pub enum Mode {
     TableMenu { open: Option<usize>, cursor: usize },
 }
 
+pub(crate) fn leaves_changed(
+    field: &Field,
+    row: usize,
+    entered: Option<&(usize, String)>,
+    key: KeyCode,
+) -> bool {
+    matches!(field.kind, Kind::Text { change: true, .. })
+        && matches!(
+            key,
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Up | KeyCode::Down
+        )
+        && entered.is_some_and(|(at, was)| *at == row && *was != field.value())
+}
+
 pub(crate) fn form_frame_rows(lines: usize) -> u16 {
     to_cells(lines + 1)
 }
@@ -375,347 +501,463 @@ pub fn form(
     start: usize,
     visited: &mut Vec<usize>,
 ) -> Result<Filled, Error> {
-    let rows = fields
-        .iter()
-        .map(|field| match field {
-            Field::Table { rows, .. } => rows.len() + 1,
-            Field::Text { .. }
-            | Field::Secret { .. }
-            | Field::Pick { .. }
-            | Field::Measure { .. }
-            | Field::Fixed { .. }
-            | Field::Action { .. }
-            | Field::Gap => 1,
-        })
-        .sum::<usize>()
-        + 3;
-    let view = match OVERLAY.with(std::cell::Cell::get) {
-        Some((_, height)) => to_cells(rows).max(height),
-        None => to_cells(rows),
+    let drawn = {
+        let visible = shown(fields);
+        let (lines, _, _) = laid_out(
+            fields,
+            &visible,
+            opens_at(&visible, start),
+            0,
+            &Mode::Rows,
+            actions,
+            blocked(fields).as_deref(),
+            false,
+            header,
+            sections,
+        );
+        lines.len()
     };
-    inline(view, |terminal| {
-        let mut cursor = opens_at(&shown(fields), start);
-        let mut button = 0usize;
-        let mut mode = Mode::Rows;
-        if let Some(row) = shown(fields).get(cursor) {
-            if matches!(fields[*row], Field::Table { focused: true, .. }) {
-                mode = Mode::Table;
-            }
-        }
-        let mut tried = false;
-        let mut caret: u8 = 0;
-        loop {
-            let visible = shown(fields);
-            cursor = cursor.min(match actions.is_empty() {
-                true => visible.len().saturating_sub(1),
-                false => visible.len(),
-            });
-            let at_row = visible.get(cursor).copied();
-            if matches!(mode, Mode::Rows) {
-                if let Some(row) = at_row {
-                    if let Field::Pick { always: true, .. } = &fields[row] {
-                        mode = opened(&fields[row]);
-                    }
+    let sizing = Sizing::of(fields);
+    let mut wanted = Sizing::wanted(drawn);
+    let mut session = Session::new(fields, &shown(fields), start);
+    loop {
+        let room = room();
+        let view = sizing.view(room, wanted);
+        let opened_at = rows();
+        let reopened = inline(view, |terminal| {
+            let Session {
+                mut cursor,
+                mut button,
+                mut mode,
+                mut tried,
+                mut caret,
+                mut entered,
+            } = std::mem::take(&mut session);
+            loop {
+                let visible = shown(fields);
+                cursor = cursor.min(match actions.is_empty() {
+                    true => visible.len().saturating_sub(1),
+                    false => visible.len(),
+                });
+                let at_row = visible.get(cursor).copied();
+                if !matches!(mode, Mode::Typing) {
+                    entered = at_row.map(|row| (row, fields[row].value()));
                 }
-            }
-            let flagged = alerted(fields, visited, &invalid);
-            for (at, field) in fields.iter_mut().enumerate() {
-                if let Field::Secret { alert, .. } = field {
-                    *alert = flagged.get(at).copied().unwrap_or(false);
-                }
-            }
-            let blocked = blocked(fields);
-            CARET.with(|step| step.set(caret));
-            let (lines, focus, tail) = laid_out(
-                fields,
-                &visible,
-                cursor,
-                button,
-                &mode,
-                actions,
-                blocked.as_deref(),
-                tried,
-                header,
-                sections,
-            );
-            let keys = match mode {
-                Mode::Open(_) | Mode::Table | Mode::TableMenu { .. } => SUB_KEYS,
-                Mode::Rows | Mode::Typing => keys,
-            };
-            render(
-                terminal,
-                form_frame_rows(lines.len()),
-                keys,
-                "",
-                |frame, area| {
-                    sheet_of(frame, area, &lines, keys, focus, tail);
-                    if let (Mode::TableMenu { open, cursor }, Some(row)) = (&mode, at_row) {
-                        draw_table_menu(frame, area, fields, row, *open, *cursor);
-                    }
-                    BACKDROP.with(|saved| *saved.borrow_mut() = Some(frame.buffer_mut().clone()));
-                },
-            )?;
-            let key = match matches!(mode, Mode::Typing) && !caret_frozen() {
-                true => read_for(CARET_TICK_MS)?,
-                false => read()?,
-            };
-            let Some(key) = key else {
-                caret = caret.wrapping_add(1);
-                continue;
-            };
-            let Some(row) = at_row else {
-                match key {
-                    KeyCode::Esc | KeyCode::Char('q') => return Ok(Filled::Left),
-                    KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
-                    KeyCode::Left => button = button.saturating_sub(1),
-                    KeyCode::Right => button = (button + 1).min(actions.len().saturating_sub(1)),
-                    KeyCode::Enter if button > 0 || blocked.is_none() => {
-                        return Ok(Filled::Took(button))
-                    }
-                    KeyCode::Enter => tried = true,
-                    _ => {}
-                }
-                continue;
-            };
-            let mut leave: Option<bool> = None;
-            match &mut mode {
-                Mode::Typing => match key {
-                    KeyCode::Enter => {
-                        mark_visited(visited, row);
-                        if matches!(fields[row], Field::Measure { .. }) {
-                            return Ok(Filled::Changed(row));
+                if matches!(mode, Mode::Rows) {
+                    if let Some(row) = at_row {
+                        if let Kind::Pick { always: true, .. } = &fields[row].kind {
+                            mode = opened(&fields[row]);
                         }
-                        let next = onward(fields, &visible, &mut cursor);
-
-                        if cursor == visible.len() && actions.is_empty() {
-                            if blocked.is_none() {
-                                return Ok(Filled::Took(0));
-                            }
-                            tried = true;
+                    }
+                }
+                let flagged = alerted(fields, visited, &invalid);
+                for (at, field) in fields.iter_mut().enumerate() {
+                    if let Kind::Secret { alert, .. } = &mut field.kind {
+                        *alert = flagged.get(at).copied().unwrap_or(false);
+                    }
+                }
+                let blocked = blocked(fields);
+                CARET.with(|step| step.set(caret));
+                let (lines, focus, tail) = laid_out(
+                    fields,
+                    &visible,
+                    cursor,
+                    button,
+                    &mode,
+                    actions,
+                    blocked.as_deref(),
+                    tried,
+                    header,
+                    sections,
+                );
+                if room.is_some() {
+                    let now = Sizing::wanted(lines.len());
+                    if sizing.view(room, now) != view {
+                        wanted = now;
+                        break;
+                    }
+                }
+                let keys = match mode {
+                    Mode::Open(_) | Mode::Table | Mode::TableMenu { .. } => SUB_KEYS,
+                    Mode::Rows | Mode::Typing => keys,
+                };
+                render(
+                    terminal,
+                    form_frame_rows(lines.len()),
+                    keys,
+                    "",
+                    |frame, area| {
+                        sheet_of(frame, area, &lines, keys, focus, tail);
+                        if let (Mode::TableMenu { open, cursor }, Some(row)) = (&mode, at_row) {
+                            draw_table_menu(frame, area, fields, row, *open, *cursor);
                         }
-                        mode = next;
+                        BACKDROP
+                            .with(|saved| *saved.borrow_mut() = Some(frame.buffer_mut().clone()));
+                    },
+                )?;
+                let key = match matches!(mode, Mode::Typing) && !caret_frozen() {
+                    true => read_for(CARET_TICK_MS)?,
+                    false => read()?,
+                };
+                let Some(key) = key else {
+                    if room.is_some() && usize::from(view) < wanted && grew(opened_at) {
+                        break;
                     }
-                    KeyCode::Esc => {
-                        mark_visited(visited, row);
-                        mode = Mode::Rows;
-                    }
-                    KeyCode::Up => {
-                        mark_visited(visited, row);
-                        mode = backward(fields, &visible, &mut cursor);
-                    }
-                    KeyCode::Down => {
-                        mark_visited(visited, row);
-                        mode = onward(fields, &visible, &mut cursor);
-                    }
-                    KeyCode::Backspace => fields[row].pop(),
-                    KeyCode::Char(letter) => fields[row].push(letter),
-                    _ => {}
-                },
-                Mode::Open(at) => {
-                    let Field::Pick {
-                        options,
-                        change,
-                        always,
-                        ..
-                    } = &fields[row]
-                    else {
-                        mode = Mode::Rows;
-                        continue;
-                    };
-                    let (change, always) = (*change, *always);
+                    caret = caret.wrapping_add(1);
+                    continue;
+                };
+                let Some(row) = at_row else {
                     match key {
-                        KeyCode::Enter => {
-                            let taken = *at;
-                            if available(options, taken) {
-                                if let Field::Pick { at: held, .. } = &mut fields[row] {
-                                    *held = Some(taken);
-                                }
-                                if change {
-                                    return Ok(Filled::Changed(row));
-                                }
-                                mode = onward(fields, &shown(fields), &mut cursor);
-                            }
+                        KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Filled::Left)),
+                        KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
+                        KeyCode::Left => button = button.saturating_sub(1),
+                        KeyCode::Right => {
+                            button = (button + 1).min(actions.len().saturating_sub(1))
                         }
-                        KeyCode::Esc | KeyCode::Char('q') => match always {
-                            true => return Ok(Filled::Left),
-                            false => mode = Mode::Rows,
-                        },
-                        KeyCode::Up | KeyCode::Char('k') => {
-                            match option_step(options, *at, false) {
-                                Some(next) => *at = next,
-                                None => leave = Some(false),
-                            }
+                        KeyCode::Enter if button > 0 || blocked.is_none() => {
+                            return Ok(Some(Filled::Took(button)))
                         }
-                        KeyCode::Down | KeyCode::Char('j') => match option_step(options, *at, true)
-                        {
-                            Some(next) => *at = next,
-                            None => leave = Some(true),
-                        },
+                        KeyCode::Enter => tried = true,
                         _ => {}
                     }
-                }
-                Mode::Table => {
-                    let Field::Table {
-                        selectable,
-                        menus,
-                        cursor: table_cursor,
-                        ..
-                    } = &mut fields[row]
-                    else {
-                        mode = Mode::Rows;
-                        continue;
-                    };
-                    match key {
-                        KeyCode::Esc | KeyCode::Char('q') => mode = Mode::Rows,
-                        KeyCode::Up | KeyCode::Char('k') => {
-                            match table_step(selectable.as_slice(), *table_cursor, false) {
-                                Some(next) => *table_cursor = next,
-                                None => leave = Some(false),
-                            }
-                        }
-                        KeyCode::Down | KeyCode::Char('j') => {
-                            match table_step(selectable.as_slice(), *table_cursor, true) {
-                                Some(next) => *table_cursor = next,
-                                None => leave = Some(true),
-                            }
-                        }
+                    continue;
+                };
+                let mut leave: Option<bool> = None;
+                match &mut mode {
+                    Mode::Typing if leaves_changed(&fields[row], row, entered.as_ref(), key) => {
+                        mark_visited(visited, row);
+                        return Ok(Some(Filled::Changed(row)));
+                    }
+                    Mode::Typing => match key {
                         KeyCode::Enter => {
-                            match menus.get(*table_cursor).map(Vec::as_slice).unwrap_or(&[]) {
-                                [] => {
-                                    return Ok(Filled::Table {
-                                        row: *table_cursor,
-                                        item: None,
-                                        child: None,
-                                    })
+                            mark_visited(visited, row);
+                            if matches!(fields[row].kind, Kind::Measure { .. }) {
+                                return Ok(Some(Filled::Changed(row)));
+                            }
+                            let next = onward(fields, &visible, &mut cursor);
+
+                            if cursor == visible.len() && actions.is_empty() {
+                                if blocked.is_none() {
+                                    return Ok(Some(Filled::Took(0)));
                                 }
-                                _ => {
-                                    mode = Mode::TableMenu {
-                                        open: None,
-                                        cursor: 0,
+                                tried = true;
+                            }
+                            mode = next;
+                        }
+                        KeyCode::Esc => {
+                            mark_visited(visited, row);
+                            mode = Mode::Rows;
+                        }
+                        KeyCode::Up => {
+                            mark_visited(visited, row);
+                            mode = backward(fields, &visible, &mut cursor);
+                        }
+                        KeyCode::Down => {
+                            mark_visited(visited, row);
+                            mode = onward(fields, &visible, &mut cursor);
+                        }
+                        KeyCode::Backspace => fields[row].pop(),
+                        KeyCode::Char(letter) => fields[row].push(letter),
+                        _ => {}
+                    },
+                    Mode::Open(at) => {
+                        let Kind::Pick {
+                            options,
+                            change,
+                            always,
+                            ..
+                        } = &fields[row].kind
+                        else {
+                            mode = Mode::Rows;
+                            continue;
+                        };
+                        let (change, always) = (*change, *always);
+                        match key {
+                            KeyCode::Enter => {
+                                let taken = *at;
+                                if available(options, taken) {
+                                    if let Kind::Pick { at: held, .. } = &mut fields[row].kind {
+                                        *held = Some(taken);
+                                    }
+                                    if change {
+                                        return Ok(Some(Filled::Changed(row)));
+                                    }
+                                    mode = onward(fields, &shown(fields), &mut cursor);
+                                }
+                            }
+                            KeyCode::Esc | KeyCode::Char('q') => match always {
+                                true => return Ok(Some(Filled::Left)),
+                                false => mode = Mode::Rows,
+                            },
+                            KeyCode::Up | KeyCode::Char('k') => {
+                                match option_step(options, *at, false) {
+                                    Some(next) => *at = next,
+                                    None => leave = Some(false),
+                                }
+                            }
+                            KeyCode::Down | KeyCode::Char('j') => {
+                                match option_step(options, *at, true) {
+                                    Some(next) => *at = next,
+                                    None => leave = Some(true),
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    Mode::Table => {
+                        let Kind::Table {
+                            selectable,
+                            menus,
+                            cursor: table_cursor,
+                            ..
+                        } = &mut fields[row].kind
+                        else {
+                            mode = Mode::Rows;
+                            continue;
+                        };
+                        match key {
+                            KeyCode::Esc | KeyCode::Char('q') => mode = Mode::Rows,
+                            KeyCode::Up | KeyCode::Char('k') => {
+                                match table_step(selectable.as_slice(), *table_cursor, false) {
+                                    Some(next) => *table_cursor = next,
+                                    None => leave = Some(false),
+                                }
+                            }
+                            KeyCode::Down | KeyCode::Char('j') => {
+                                match table_step(selectable.as_slice(), *table_cursor, true) {
+                                    Some(next) => *table_cursor = next,
+                                    None => leave = Some(true),
+                                }
+                            }
+                            KeyCode::Enter => {
+                                match menus.get(*table_cursor).map(Vec::as_slice).unwrap_or(&[]) {
+                                    [] => {
+                                        return Ok(Some(Filled::Table {
+                                            row: *table_cursor,
+                                            item: None,
+                                            child: None,
+                                        }))
+                                    }
+                                    _ => {
+                                        mode = Mode::TableMenu {
+                                            open: None,
+                                            cursor: 0,
+                                        }
                                     }
                                 }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
-                }
-                Mode::TableMenu { open, cursor } => {
-                    let Field::Table {
-                        menus,
-                        cursor: table_at,
-                        ..
-                    } = &fields[row]
-                    else {
-                        mode = Mode::Rows;
-                        continue;
-                    };
-                    let items = menus.get(*table_at).map(Vec::as_slice).unwrap_or(&[]);
-                    let visible = menu_rows(items, *open);
-                    match key {
-                        KeyCode::Esc | KeyCode::Char('q') => match open {
-                            Some(was) => {
-                                let was = *was;
-                                *open = None;
-                                *cursor = menu_rows(items, *open)
-                                    .iter()
-                                    .position(|(at, _)| *at == was)
-                                    .unwrap_or(0);
-                            }
-                            None => mode = Mode::Table,
-                        },
-                        KeyCode::Enter => {
-                            let Some(&(item, child)) = visible.get(*cursor) else {
-                                continue;
-                            };
-                            if child.is_some() || items[item].children.is_empty() {
-                                return Ok(Filled::Table {
-                                    row: *table_at,
-                                    item: Some(item),
-                                    child,
-                                });
-                            }
-                            match *open {
-                                Some(was) if was == item => {
+                    Mode::TableMenu { open, cursor } => {
+                        let Kind::Table {
+                            menus,
+                            cursor: table_at,
+                            ..
+                        } = &fields[row].kind
+                        else {
+                            mode = Mode::Rows;
+                            continue;
+                        };
+                        let items = menus.get(*table_at).map(Vec::as_slice).unwrap_or(&[]);
+                        let visible = menu_rows(items, *open);
+                        match key {
+                            KeyCode::Esc | KeyCode::Char('q') => match open {
+                                Some(was) => {
+                                    let was = *was;
                                     *open = None;
                                     *cursor = menu_rows(items, *open)
                                         .iter()
-                                        .position(|(at, _)| *at == item)
+                                        .position(|(at, _)| *at == was)
                                         .unwrap_or(0);
                                 }
-                                _ => {
-                                    *open = Some(item);
-                                    *cursor = menu_rows(items, *open)
-                                        .iter()
-                                        .position(|(at, child)| *at == item && child.is_none())
-                                        .unwrap_or(0);
+                                None => mode = Mode::Table,
+                            },
+                            KeyCode::Enter => {
+                                let Some(&(item, child)) = visible.get(*cursor) else {
+                                    continue;
+                                };
+                                if child.is_some() || items[item].children.is_empty() {
+                                    return Ok(Some(Filled::Table {
+                                        row: *table_at,
+                                        item: Some(item),
+                                        child,
+                                    }));
+                                }
+                                match *open {
+                                    Some(was) if was == item => {
+                                        *open = None;
+                                        *cursor = menu_rows(items, *open)
+                                            .iter()
+                                            .position(|(at, _)| *at == item)
+                                            .unwrap_or(0);
+                                    }
+                                    _ => {
+                                        *open = Some(item);
+                                        *cursor = menu_rows(items, *open)
+                                            .iter()
+                                            .position(|(at, child)| *at == item && child.is_none())
+                                            .unwrap_or(0);
+                                    }
                                 }
                             }
-                        }
-                        KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
-                        KeyCode::Down | KeyCode::Char('j') => {
-                            *cursor = (*cursor + 1).min(visible.len().saturating_sub(1))
-                        }
-                        _ => {}
-                    }
-                }
-                Mode::Rows => match key {
-                    KeyCode::Char(letter)
-                        if matches!(
-                            fields[row],
-                            Field::Text { .. } | Field::Secret { .. } | Field::Measure { .. }
-                        ) =>
-                    {
-                        let takes = !matches!(fields[row], Field::Measure { .. })
-                            || letter.is_ascii_digit();
-                        match takes {
-                            true => {
-                                fields[row].push(letter);
-                                mode = Mode::Typing;
+                            KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
+                            KeyCode::Down | KeyCode::Char('j') => {
+                                *cursor = (*cursor + 1).min(visible.len().saturating_sub(1))
                             }
-                            false if letter == 'q' => return Ok(Filled::Left),
-                            false => {}
+                            _ => {}
                         }
                     }
-                    KeyCode::Backspace
-                        if matches!(
-                            fields[row],
-                            Field::Text { .. } | Field::Secret { .. } | Field::Measure { .. }
-                        ) =>
-                    {
-                        fields[row].pop();
-                        mode = Mode::Typing;
-                    }
-                    KeyCode::Esc | KeyCode::Char('q') => return Ok(Filled::Left),
-                    KeyCode::Up | KeyCode::Char('k') => {
-                        mode = backward(fields, &visible, &mut cursor)
-                    }
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        mode = onward(fields, &visible, &mut cursor)
-                    }
-                    KeyCode::Enter if matches!(fields[row], Field::Action { .. }) => {
-                        return Ok(Filled::Opened(row))
-                    }
-                    KeyCode::Enter if matches!(fields[row], Field::Table { .. }) => {
-                        if let Field::Table {
-                            selectable, cursor, ..
-                        } = &mut fields[row]
+                    Mode::Rows => match key {
+                        KeyCode::Char(letter)
+                            if fields[row].is_disabled() && !matches!(letter, 'q' | 'j' | 'k') => {}
+                        KeyCode::Backspace | KeyCode::Enter if fields[row].is_disabled() => {}
+                        KeyCode::Char(letter)
+                            if matches!(
+                                fields[row].kind,
+                                Kind::Text { .. } | Kind::Secret { .. } | Kind::Measure { .. }
+                            ) =>
                         {
-                            *cursor = first_selectable(selectable);
+                            let takes = !matches!(fields[row].kind, Kind::Measure { .. })
+                                || letter.is_ascii_digit();
+                            match takes {
+                                true => {
+                                    fields[row].push(letter);
+                                    mode = Mode::Typing;
+                                }
+                                false if letter == 'q' => return Ok(Some(Filled::Left)),
+                                false => {}
+                            }
                         }
-                        mode = Mode::Table;
-                    }
-                    KeyCode::Enter => mode = opened(&fields[row]),
-                    _ => {}
-                },
+                        KeyCode::Backspace
+                            if matches!(
+                                fields[row].kind,
+                                Kind::Text { .. } | Kind::Secret { .. } | Kind::Measure { .. }
+                            ) =>
+                        {
+                            fields[row].pop();
+                            mode = Mode::Typing;
+                        }
+                        KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Filled::Left)),
+                        KeyCode::Up | KeyCode::Char('k') => {
+                            mode = backward(fields, &visible, &mut cursor)
+                        }
+                        KeyCode::Down | KeyCode::Char('j') => {
+                            mode = onward(fields, &visible, &mut cursor)
+                        }
+                        KeyCode::Enter if matches!(fields[row].kind, Kind::Action { .. }) => {
+                            return Ok(Some(Filled::Opened(row)))
+                        }
+                        KeyCode::Enter if matches!(fields[row].kind, Kind::Table { .. }) => {
+                            if let Kind::Table {
+                                selectable, cursor, ..
+                            } = &mut fields[row].kind
+                            {
+                                *cursor = first_selectable(selectable);
+                            }
+                            mode = Mode::Table;
+                        }
+                        KeyCode::Enter => mode = opened(&fields[row]),
+                        _ => {}
+                    },
+                }
+                if let Some(down) = leave {
+                    mode = match down {
+                        true => onward(fields, &shown(fields), &mut cursor),
+                        false => backward(fields, &shown(fields), &mut cursor),
+                    };
+                }
             }
-            if let Some(down) = leave {
-                mode = match down {
-                    true => onward(fields, &shown(fields), &mut cursor),
-                    false => backward(fields, &shown(fields), &mut cursor),
-                };
-            }
+            session = Session {
+                cursor,
+                button,
+                mode,
+                tried,
+                caret,
+                entered,
+            };
+            Ok(None)
+        })?;
+        if let Some(filled) = reopened {
+            return Ok(filled);
         }
-    })
+    }
+}
+
+pub(crate) struct Sizing {
+    least: usize,
+}
+
+impl Sizing {
+    pub(crate) fn of(fields: &[Field]) -> Self {
+        let least = fields
+            .iter()
+            .map(|field| match &field.kind {
+                Kind::Table { rows, .. } => rows.len() + 1,
+                Kind::Text { .. }
+                | Kind::Secret { .. }
+                | Kind::Pick { .. }
+                | Kind::Measure { .. }
+                | Kind::Fixed { .. }
+                | Kind::Action { .. }
+                | Kind::Gap => 1,
+            })
+            .sum::<usize>()
+            + 3;
+        Self { least }
+    }
+
+    fn wanted(drawn: usize) -> usize {
+        usize::from(form_frame_rows(drawn)) + 1
+    }
+
+    pub(crate) fn view(&self, room: Option<usize>, wanted: usize) -> u16 {
+        match (OVERLAY.with(std::cell::Cell::get), room) {
+            (Some((_, height)), _) => to_cells(self.least).max(height),
+            (None, Some(room)) => to_cells(wanted.min(room.max(self.least))),
+            (None, None) => to_cells(self.least),
+        }
+    }
+}
+
+struct Session {
+    cursor: usize,
+    button: usize,
+    mode: Mode,
+    tried: bool,
+    caret: u8,
+    entered: Option<(usize, String)>,
+}
+
+impl Session {
+    fn new(fields: &[Field], visible: &[usize], start: usize) -> Self {
+        let cursor = opens_at(visible, start);
+        let mode = match visible.get(cursor).map(|row| &fields[*row].kind) {
+            Some(Kind::Table { focused: true, .. }) => Mode::Table,
+            _ => Mode::Rows,
+        };
+        Self {
+            cursor,
+            button: 0,
+            mode,
+            tried: false,
+            caret: 0,
+            entered: None,
+        }
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            cursor: 0,
+            button: 0,
+            mode: Mode::Rows,
+            tried: false,
+            caret: 0,
+            entered: None,
+        }
+    }
 }
 
 const TREE_PREFIX: [char; 5] = ['\u{251c}', '\u{2514}', '\u{2500}', '\u{2502}', ' '];
@@ -728,12 +970,12 @@ pub(crate) fn draw_table_menu(
     open: Option<usize>,
     cursor: usize,
 ) {
-    let Some(Field::Table {
+    let Some(Kind::Table {
         rows,
         menus,
         cursor: table_at,
         ..
-    }) = fields.get(row)
+    }) = fields.get(row).map(|field| &field.kind)
     else {
         return;
     };
@@ -770,24 +1012,24 @@ pub(crate) fn backward(fields: &[Field], visible: &[usize], cursor: &mut usize) 
 
 pub(crate) fn landed(fields: &[Field], visible: &[usize], cursor: usize) -> Mode {
     match visible.get(cursor) {
-        Some(row) => match &fields[*row] {
-            Field::Pick { always: true, .. } => opened(&fields[*row]),
-            Field::Text { .. }
-            | Field::Secret { .. }
-            | Field::Pick { .. }
-            | Field::Measure { .. }
-            | Field::Fixed { .. }
-            | Field::Action { .. }
-            | Field::Gap
-            | Field::Table { .. } => Mode::Rows,
+        Some(row) => match &fields[*row].kind {
+            Kind::Pick { always: true, .. } => opened(&fields[*row]),
+            Kind::Text { .. }
+            | Kind::Secret { .. }
+            | Kind::Pick { .. }
+            | Kind::Measure { .. }
+            | Kind::Fixed { .. }
+            | Kind::Action { .. }
+            | Kind::Gap
+            | Kind::Table { .. } => Mode::Rows,
         },
         None => Mode::Rows,
     }
 }
 
 pub(crate) fn opened(field: &Field) -> Mode {
-    match field {
-        Field::Pick { options, at, .. } => {
+    match &field.kind {
+        Kind::Pick { options, at, .. } => {
             options
                 .iter()
                 .position(|choice| !choice.hidden)
@@ -798,9 +1040,9 @@ pub(crate) fn opened(field: &Field) -> Mode {
                     )
                 })
         }
-        Field::Table { .. } => Mode::Table,
-        Field::Fixed { .. } | Field::Action { .. } | Field::Gap => Mode::Rows,
-        Field::Text { .. } | Field::Secret { .. } | Field::Measure { .. } => Mode::Typing,
+        Kind::Table { .. } => Mode::Table,
+        Kind::Fixed { .. } | Kind::Action { .. } | Kind::Gap => Mode::Rows,
+        Kind::Text { .. } | Kind::Secret { .. } | Kind::Measure { .. } => Mode::Typing,
     }
 }
 
@@ -833,7 +1075,8 @@ pub(crate) fn table_step(selectable: &[bool], at: usize, down: bool) -> Option<u
 pub(crate) fn form_room() -> usize {
     match OVERLAY.with(std::cell::Cell::get) {
         Some((width, _)) => (width as usize).saturating_sub(2 + 2 * PAD_X as usize),
-        None => (WIDEST.min(to_cells(width())) as usize).saturating_sub(2 + 2 * PAD_X as usize),
+        None => (WIDEST.min(to_cells(width())) as usize)
+            .saturating_sub(2 + 2 * PAD_X as usize + MARGIN as usize),
     }
 }
 

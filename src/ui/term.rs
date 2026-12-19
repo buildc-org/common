@@ -39,8 +39,32 @@ pub fn bold(text: &str) -> String {
     ratatui::crossterm::style::Stylize::bold(text).to_string()
 }
 
+/// A ratatui inline viewport scrolls the earlier terminal output up when the rows below the cursor are too few.
+/// The whole window height is room for a view.
+pub(crate) fn room() -> Option<usize> {
+    if !colour() || CHROME.get().is_some() || OVERLAY.with(std::cell::Cell::get).is_some() {
+        return None;
+    }
+    let (_, rows) = terminal::size().ok()?;
+    Some(usize::from(rows))
+}
+
+thread_local! {
+    /// The open inline view has this height. A frame drawn inside the view cannot be taller than the view.
+    static OPENED: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) const FRAME_ROWS: usize = 2;
+
 pub(crate) fn height(rows: usize) -> u16 {
-    to_cells(rows.min(VISIBLE) + 2)
+    if let Some(opened) = OPENED.with(std::cell::Cell::get) {
+        return to_cells(rows + FRAME_ROWS).min(opened);
+    }
+    let shown = match room() {
+        Some(room) => rows.min(room.saturating_sub(FRAME_ROWS).max(1)),
+        None => rows.min(VISIBLE),
+    };
+    to_cells(shown + FRAME_ROWS)
 }
 
 pub(crate) fn to_cells(count: usize) -> u16 {
@@ -83,6 +107,10 @@ pub(crate) fn open(height: u16) -> Result<DefaultTerminal, Error> {
 }
 
 pub(crate) fn close(mut terminal: DefaultTerminal) {
+    // A resize can move the inline view. `autoresize` finds the new area of the view before the clear below erases it.
+    if let Err(err) = terminal.autoresize() {
+        eprint!("the terminal could not be measured or cleared after a resize: {err}\r\nthe drawn lines may stay on screen and `clear` removes them\r\n");
+    }
     let origin = terminal.get_frame().area().as_position();
     let _ = terminal.clear();
     let _ = terminal.set_cursor_position(origin);
@@ -94,13 +122,16 @@ pub(crate) fn close(mut terminal: DefaultTerminal) {
     }
 }
 
+/// The view keeps the height it opens with because a ratatui inline viewport never changes its height.
 pub(crate) fn inline<T>(
     height: u16,
     body: impl FnOnce(&mut DefaultTerminal) -> Result<T, Error>,
 ) -> Result<T, Error> {
     let mut terminal = open(height)?;
+    let outer = OPENED.with(|opened| opened.replace(Some(height)));
     // The body's error returns only after `close` takes the terminal out of raw mode.
     let out = body(&mut terminal);
+    OPENED.with(|opened| opened.set(outer));
     close(terminal);
     out
 }
@@ -153,9 +184,28 @@ pub(crate) fn revealed() -> bool {
     REVEAL.with(std::cell::Cell::get)
 }
 
+thread_local! {
+    static RESIZED: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+}
+
+pub(crate) fn grew(rows: u16) -> bool {
+    RESIZED
+        .with(|held| held.replace(None))
+        .is_some_and(|now| now > rows)
+}
+
+pub(crate) fn rows() -> u16 {
+    terminal::size().map_or(0, |(_, rows)| rows)
+}
+
 pub(crate) fn read() -> Result<Option<KeyCode>, Error> {
-    let Event::Key(key) = event::read().map_err(|err| err.to_string())? else {
-        return Ok(None);
+    let key = match event::read().map_err(|err| err.to_string())? {
+        Event::Key(key) => key,
+        Event::Resize(_, rows) => {
+            RESIZED.with(|held| held.set(Some(rows)));
+            return Ok(None);
+        }
+        _ => return Ok(None),
     };
     pressed(key)
 }

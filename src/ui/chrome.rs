@@ -126,6 +126,8 @@ pub fn in_titled_overlay<T>(
     in_overlay_frame(width, height, Some(title), None, body)
 }
 
+pub(crate) const MARGIN: u16 = 1;
+
 pub(crate) fn chrome(
     frame: &mut Frame,
     title: Option<&str>,
@@ -151,7 +153,12 @@ pub(crate) fn chrome(
         false => title,
     };
     let Some(title) = title else {
-        return frame.area();
+        let area = frame.area();
+        return Rect {
+            x: area.x + MARGIN.min(area.width),
+            width: area.width.saturating_sub(MARGIN),
+            ..area
+        };
     };
     let wording = match head.trim() {
         "" => title.trim(),

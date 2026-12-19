@@ -110,9 +110,30 @@ pub fn select_current(
     options: &[Choice],
     at: usize,
 ) -> Result<Option<usize>, Error> {
-    inline(height(options.len()), |terminal| {
-        pick(terminal, question, options, PICK, at)
-    })
+    let mut at = at;
+    loop {
+        let view = height(options.len());
+        let clamped = usize::from(view) < options.len() + FRAME_ROWS;
+        let opened_at = rows();
+        match inline(view, |terminal| {
+            pick_in(
+                terminal,
+                question,
+                options,
+                PICK,
+                at,
+                clamped.then_some(opened_at),
+            )
+        })? {
+            Picked::Chosen(chosen) => return Ok(chosen),
+            Picked::Reopen(held) => at = held,
+        }
+    }
+}
+
+pub(crate) enum Picked {
+    Chosen(Option<usize>),
+    Reopen(usize),
 }
 
 pub const WINDOW_WIDTH: u16 = 68;
@@ -277,6 +298,21 @@ pub(crate) fn pick<B: Backend>(
     hint: &str,
     selected: usize,
 ) -> Result<Option<usize>, Error> {
+    match pick_in(terminal, question, options, hint, selected, None)? {
+        Picked::Chosen(chosen) => Ok(chosen),
+        // `pick_in` asks to reopen only when it watches a height. `pick` passes none.
+        Picked::Reopen(_) => Ok(None),
+    }
+}
+
+pub(crate) fn pick_in<B: Backend>(
+    terminal: &mut ratatui::Terminal<B>,
+    question: &str,
+    options: &[Choice],
+    hint: &str,
+    selected: usize,
+    reopen_above: Option<u16>,
+) -> Result<Picked, Error> {
     let mut show_hidden = options.get(selected).is_some_and(|choice| choice.hidden);
     let reveal = hidden_key(options);
     let legend = legend_with_hidden(hint, 'h', reveal);
@@ -294,17 +330,23 @@ pub(crate) fn pick<B: Backend>(
             question,
             |frame, area| draw(frame, area, question, &rows, None, &legend, &mut state),
         )?;
-        let Some(key) = read()? else { continue };
+        let Some(key) = read()? else {
+            if reopen_above.is_some_and(grew) {
+                let at = state.selected().and_then(|row| kept.get(row)).copied();
+                return Ok(Picked::Reopen(at.unwrap_or(selected)));
+            }
+            continue;
+        };
         match key {
             KeyCode::Enter => {
                 let at = state.selected().and_then(|row| kept.get(row)).copied();
                 match at {
                     Some(at) if !available(options, at) => {}
-                    Some(at) => return Ok(Some(at)),
-                    None => return Ok(None),
+                    Some(at) => return Ok(Picked::Chosen(Some(at))),
+                    None => return Ok(Picked::Chosen(None)),
                 }
             }
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(None),
+            KeyCode::Esc | KeyCode::Char('q') => return Ok(Picked::Chosen(None)),
             KeyCode::Char('h') if reveal.is_some() => {
                 let held = state.selected().and_then(|row| kept.get(row)).copied();
                 show_hidden = !show_hidden;
@@ -563,56 +605,141 @@ pub(crate) fn draw(
     }
 
     let selected = state.selected();
-    let items: Vec<ListItem> = options
-        .iter()
-        .enumerate()
-        .map(|(at, choice)| {
-            let mark = match on {
-                None => "",
-                Some(on) if on.contains(&at) => "[x] ",
-                Some(_) => "[ ] ",
-            };
-            let row = match (choice.heading, choice.dim) {
-                (true, _) => Style::new().fg(Color::White).bold(),
-                (false, true) => Style::new().dim(),
-                (false, false) if choice.warning => Style::new().fg(AMBER).bold(),
-                (false, false) => Style::new(),
-            };
-            let pointer = match (choice.heading, selected == Some(at)) {
-                (true, _) => "",
-                (false, true) => "> ",
-                (false, false) => "  ",
-            };
-            let mut spans = vec![
-                Span::styled(pointer, row),
-                Span::styled(mark, row),
-                Span::styled(branch(options, at), row),
-            ];
-            match choice.tint {
-                true => spans.extend(tinted(&choice.label)),
-                false => spans.push(Span::styled(choice.label.clone(), row)),
-            }
-            spans.push(Span::raw("  "));
-            spans.push(Span::styled(choice.detail.clone(), Style::new().dim()));
-            ListItem::new(Line::from(spans))
-        })
+    let line = |at: usize| {
+        let choice = &options[at];
+        let mark = match on {
+            None => "",
+            Some(on) if on.contains(&at) => "[x] ",
+            Some(_) => "[ ] ",
+        };
+        let row = match (choice.heading, choice.dim) {
+            (true, _) => Style::new().fg(Color::White).bold(),
+            (false, true) => Style::new().dim(),
+            (false, false) if choice.warning => Style::new().fg(AMBER).bold(),
+            (false, false) => Style::new(),
+        };
+        let pointer = match (choice.heading, selected == Some(at)) {
+            (true, _) => "",
+            (false, true) => "> ",
+            (false, false) => "  ",
+        };
+        let mut spans = vec![
+            Span::styled(pointer, row),
+            Span::styled(mark, row),
+            Span::styled(branch(options, at), row),
+        ];
+        match choice.tint {
+            true => spans.extend(tinted(&choice.label)),
+            false => spans.push(Span::styled(choice.label.clone(), row)),
+        }
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(choice.detail.clone(), Style::new().dim()));
+        Line::from(spans)
+    };
+    let items: Vec<ListItem> = (0..options.len())
+        .map(|at| ListItem::new(line(at)))
         .collect();
     let rows = items.len();
     let placed = match boxed() {
         true => set_in(body, &items, rows),
         false => body,
     };
+    let marked = overflows(rows, usize::from(placed.height));
+    let listed = match marked {
+        true => Rect {
+            y: placed.y + 1,
+            height: placed.height - 2,
+            ..placed
+        },
+        false => placed,
+    };
+    let pin = pinned(options, state, usize::from(listed.height));
+    let listed = match pin {
+        Some(at) => {
+            frame.render_widget(
+                line(at),
+                Rect {
+                    height: 1,
+                    ..listed
+                },
+            );
+            Rect {
+                y: listed.y + 1,
+                height: listed.height - 1,
+                ..listed
+            }
+        }
+        None => listed,
+    };
     frame.render_stateful_widget(
         List::new(items)
             .highlight_spacing(HighlightSpacing::Never)
             .highlight_style(Style::new().fg(HIGHLIGHT).bold()),
-        placed,
+        listed,
         state,
     );
+    if marked {
+        // The pinned heading row stays drawn above the list.
+        // The up marker does not count it as a hidden row.
+        let above = state.offset() - usize::from(pin.is_some());
+        let below = rows.saturating_sub(state.offset() + usize::from(listed.height));
+        markers(frame, placed, "  ", above, below);
+    }
     frame.render_widget(
-        Line::from(hint(hint_row(hint_text), state, placed.height, rows).dim()),
+        Line::from(hint(hint_row(hint_text), state, listed.height, rows).dim()),
         foot,
     );
+}
+
+/// ratatui moves a list offset only while it renders the list.
+/// The pinned heading depends on the top row before that render.
+/// This function therefore moves the offset itself and returns the heading for the first list row.
+pub(crate) fn pinned(options: &[Choice], state: &mut ListState, height: usize) -> Option<usize> {
+    if options.len() <= height || height < 2 {
+        return None;
+    }
+    let selected = state.selected();
+    let settle = |offset: usize, room: usize| {
+        let offset = match selected {
+            Some(at) if at < offset => at,
+            Some(at) if at >= offset + room => at + 1 - room,
+            _ => offset,
+        };
+        offset.min(options.len() - room)
+    };
+    let heading = |top: usize| match options[top].heading {
+        true => None,
+        false => options[..top].iter().rposition(|choice| choice.heading),
+    };
+    let full = settle(state.offset(), height);
+    *state.offset_mut() = full;
+    heading(full)?;
+    let top = settle(full, height - 1);
+    *state.offset_mut() = top;
+    heading(top)
+}
+
+/// The two marker rows need at least one list row between them.
+pub(crate) fn overflows(rows: usize, room: usize) -> bool {
+    rows > room && room >= 3
+}
+
+pub(crate) fn markers(frame: &mut Frame, area: Rect, indent: &str, above: usize, below: usize) {
+    for (count, arrow, y) in [
+        (above, "\u{2191}", area.y),
+        (below, "\u{2193}", area.y + area.height - 1),
+    ] {
+        if count > 0 {
+            frame.render_widget(
+                Line::from(format!("{indent}{arrow} {count} more").dim()),
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+            );
+        }
+    }
 }
 
 pub(crate) fn hint(hint: &str, state: &ListState, height: u16, rows: usize) -> String {
