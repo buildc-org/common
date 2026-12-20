@@ -23,6 +23,47 @@ fn a_form_scrolls_to_keep_its_focused_line_visible() {
 }
 
 #[test]
+fn a_sheet_that_overflows_keeps_its_actions_in_view_and_marks_the_hidden_rows() {
+    let mut lines: Vec<Line<'static>> = (0..12)
+        .map(|row| Line::from(format!("row {row}")))
+        .collect();
+    lines.push(Line::default());
+    lines.push(Line::from("Run Cancel"));
+    let mut terminal = Terminal::new(TestBackend::new(24, 8)).unwrap();
+    terminal
+        .draw(|frame| sheet_of(frame, frame.area(), &lines, "", 5, 12))
+        .unwrap();
+    let drawn = terminal.backend().to_string();
+    assert!(drawn.contains("Run Cancel"), "{drawn}");
+    assert!(drawn.contains("row 5"), "{drawn}");
+    assert!(drawn.contains("\u{2191}"), "{drawn}");
+    assert!(drawn.contains("\u{2193}"), "{drawn}");
+    assert!(!drawn.contains("row 0"), "{drawn}");
+}
+
+#[test]
+fn an_inline_sheet_keeps_its_actions_one_line_under_the_rows_and_a_line_above_the_legend() {
+    let mut lines: Vec<Line<'static>> =
+        (0..3).map(|row| Line::from(format!("row {row}"))).collect();
+    lines.push(Line::default());
+    lines.push(Line::from("Run Cancel"));
+    let mut terminal = Terminal::new(TestBackend::new(24, 12)).unwrap();
+    terminal
+        .draw(|frame| sheet_of(frame, frame.area(), &lines, "keys", 0, 3))
+        .unwrap();
+    let drawn = terminal.backend().to_string();
+    let rows: Vec<&str> = drawn
+        .lines()
+        .map(|line| line.trim_matches('"').trim_end())
+        .collect();
+    assert_eq!(rows[2], "row 2", "{drawn}");
+    assert_eq!(rows[3], "", "{drawn}");
+    assert_eq!(rows[4], "Run Cancel", "{drawn}");
+    assert!(rows[11].contains("keys"), "{drawn}");
+    assert_eq!(rows[10], "", "{drawn}");
+}
+
+#[test]
 fn the_completion_screen_draws_the_recovery_key() {
     const KEY: &str = "6f1b4c0d2a9e83f57b6c1d40e2578a93bb0e4f21c7d68a5039e1b74c2f8d605a";
     let options: Vec<Choice> = vec![

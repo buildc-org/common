@@ -255,7 +255,8 @@ fn the_chosen_action_is_the_highlight_colour() {
         })
         .expect("the actions row");
     let style = span(buttons);
-    assert!(style.add_modifier.contains(Modifier::DIM), "{style:?}");
+    assert_eq!(style.fg, Some(HIGHLIGHT), "{style:?}");
+    assert!(!style.add_modifier.contains(Modifier::DIM), "{style:?}");
     assert_eq!(
         blocked.iter().rev().nth(1).map(|line| line.width()),
         Some(0),
@@ -539,8 +540,8 @@ fn a_hidden_option_is_not_drawn_or_landed_on() {
     assert!(!drawn.contains("no initramfs"), "{drawn}");
     assert_eq!(
         option_step(
-            match &fields[0] {
-                Field::Pick { options, .. } => options,
+            match &fields[0].kind {
+                Kind::Pick { options, .. } => options,
                 _ => unreachable!(),
             },
             1,
@@ -550,8 +551,8 @@ fn a_hidden_option_is_not_drawn_or_landed_on() {
     );
     assert_eq!(
         option_step(
-            match &fields[0] {
-                Field::Pick { options, .. } => options,
+            match &fields[0].kind {
+                Kind::Pick { options, .. } => options,
                 _ => unreachable!(),
             },
             1,
@@ -577,15 +578,21 @@ fn a_hidden_option_is_not_drawn_or_landed_on() {
 #[test]
 fn a_flagged_pair_is_drawn_red_on_its_values() {
     let fields = [
-        Field::Secret {
-            label: "password".to_string(),
-            value: "hunter2".to_string(),
-            alert: true,
+        Field {
+            kind: Kind::Secret {
+                value: "hunter2".to_string(),
+                alert: true,
+                placeholder: None,
+            },
+            ..Field::secret("password", "")
         },
-        Field::Secret {
-            label: "confirm".to_string(),
-            value: "hunter3".to_string(),
-            alert: true,
+        Field {
+            kind: Kind::Secret {
+                value: "hunter3".to_string(),
+                alert: true,
+                placeholder: None,
+            },
+            ..Field::secret("confirm", "")
         },
         Field::text("computer name", "deb2"),
     ];
@@ -984,4 +991,65 @@ fn a_form_shows_every_field_and_opens_a_list_where_it_stands() {
         "{drawn}"
     );
     assert!(!drawn.contains("still needs a disk, a username"), "{drawn}");
+}
+
+#[test]
+fn the_columns_line_up_after_the_values_and_the_about_line_shows_under_the_focused_row() {
+    let fields = [
+        Field::text("ram", "16G")
+            .columns(vec![Cell::new("buildc.kdl")])
+            .about("Memory for the virtual machine"),
+        Field::text("dir", "out/images/").columns(vec![Cell::new("default")]),
+        Field::text("user", "buildc").about("The account that a test boot creates"),
+    ];
+    let (lines, _, _) = laid_out(
+        &fields,
+        &[0, 1, 2],
+        0,
+        0,
+        &Mode::Rows,
+        &[],
+        None,
+        false,
+        &[],
+        &[],
+    );
+    let text: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            line.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
+        .collect();
+    let ram = text
+        .iter()
+        .position(|line| line.contains("ram"))
+        .expect("the ram row");
+    let dir = text
+        .iter()
+        .position(|line| line.contains("dir"))
+        .expect("the dir row");
+    assert_eq!(
+        text[ram].find("buildc.kdl"),
+        text[dir].find("default"),
+        "{text:#?}"
+    );
+    assert!(
+        text[ram + 1].contains("Memory for the virtual machine"),
+        "{text:#?}"
+    );
+    assert!(
+        !text.iter().any(|line| line.contains("The account")),
+        "an unfocused row drew its about line"
+    );
+    let note = lines[ram].spans.last().expect("a column span");
+    assert!(
+        note.style
+            .add_modifier
+            .contains(ratatui::style::Modifier::DIM),
+        "{:?}",
+        note.style
+    );
 }

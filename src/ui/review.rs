@@ -25,25 +25,56 @@ pub(crate) fn sheet_of(
         Constraint::Length(u16::from(!keys.is_empty())),
     ])
     .areas(area);
-    let height = usize::from(body.height);
-    let mut shown = lines.to_vec();
-    let mut focus = focus;
-    if shown.len() < height {
-        let pad = height - shown.len();
-        for _ in 0..pad {
-            shown.insert(tail, Line::default());
-        }
-        if focus >= tail {
-            focus += pad;
-        }
-    }
-    let lines = shown;
-    let scroll = focus
-        .saturating_sub(height.saturating_sub(1))
-        .min(lines.len().saturating_sub(height));
+    let (rows, pinned) = lines.split_at(tail.min(lines.len()));
+    let inline =
+        !rows.is_empty() && CHROME.get().is_none() && OVERLAY.with(std::cell::Cell::get).is_none();
+    let legend_gap = usize::from(inline && body.height >= 4);
+    let height = usize::from(body.height) - legend_gap;
+    let fixed = pinned.len().min(height);
+    let room = match inline {
+        true => rows.len().min(height - fixed),
+        false => height - fixed,
+    };
+    let [above, below] = Layout::vertical([
+        Constraint::Length(to_cells(room)),
+        Constraint::Length(to_cells(fixed)),
+    ])
+    .areas(body);
+    let marked = overflows(rows.len(), room);
+    let inner = match marked {
+        true => room - 2,
+        false => room,
+    };
+    let at = match focus < rows.len() {
+        true => focus,
+        false => rows.len().saturating_sub(1),
+    };
+    let scroll = at
+        .saturating_sub(inner.saturating_sub(1))
+        .min(rows.len().saturating_sub(inner));
+    let listed = match marked {
+        true => Rect {
+            y: above.y + 1,
+            height: to_cells(inner),
+            ..above
+        },
+        false => above,
+    };
     frame.render_widget(
-        Paragraph::new(lines.to_vec()).scroll((to_cells(scroll), 0)),
-        body,
+        Paragraph::new(rows.to_vec()).scroll((to_cells(scroll), 0)),
+        listed,
+    );
+    if marked {
+        let hidden = rows.len().saturating_sub(scroll + inner);
+        markers(frame, above, "     ", scroll, hidden);
+    }
+    let first = match focus >= tail {
+        true => (focus - tail).saturating_sub(fixed.saturating_sub(1)),
+        false => 0,
+    };
+    frame.render_widget(
+        Paragraph::new(pinned[first.min(pinned.len())..].to_vec()),
+        below,
     );
     frame.render_widget(Line::from(keys.dim()), foot);
 }

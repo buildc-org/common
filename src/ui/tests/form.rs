@@ -69,3 +69,81 @@ fn an_empty_text_row_shows_its_default_without_a_placeholder() {
     let hinted = field.placeholder("enter for default (apps)");
     assert_eq!(hinted.shown(), "enter for default (apps)");
 }
+
+#[test]
+fn a_text_change_row_reports_only_when_the_user_leaves_it_changed() {
+    use ratatui::crossterm::event::KeyCode;
+    let edited = Field::text_change("ram", "32G");
+    let entered = (0, "16G".to_string());
+    for key in [KeyCode::Enter, KeyCode::Esc, KeyCode::Up, KeyCode::Down] {
+        assert!(leaves_changed(&edited, 0, Some(&entered), key), "{key:?}");
+    }
+    assert!(!leaves_changed(
+        &edited,
+        0,
+        Some(&entered),
+        KeyCode::Char('x')
+    ));
+    let unchanged = (0, "32G".to_string());
+    assert!(!leaves_changed(
+        &edited,
+        0,
+        Some(&unchanged),
+        KeyCode::Enter
+    ));
+    let elsewhere = (1, "16G".to_string());
+    assert!(!leaves_changed(
+        &edited,
+        0,
+        Some(&elsewhere),
+        KeyCode::Enter
+    ));
+    let quiet = Field::text("ram", "32G");
+    assert!(!leaves_changed(&quiet, 0, Some(&entered), KeyCode::Enter));
+}
+
+#[test]
+fn an_empty_optional_row_counts_as_answered() {
+    assert!(!Field::text("ssh-key", "").status().0);
+    assert!(Field::text("ssh-key", "").optional().status().0);
+}
+
+#[test]
+fn the_cursor_stops_on_a_disabled_row_which_draws_no_tick() {
+    let fields = [
+        Field::text("user", ""),
+        Field::secret("password", "")
+            .placeholder("not set")
+            .disabled(),
+        Field::text("ram", "8G"),
+    ];
+    let visible = [0, 1, 2];
+    let mut cursor = 0;
+    onward(&fields, &visible, &mut cursor);
+    assert_eq!(cursor, 1);
+    assert_eq!(fields[1].status(), (true, "\u{00b7}"));
+    assert_eq!(fields[1].shown(), "not set");
+}
+
+#[test]
+fn an_inline_form_on_the_last_row_still_opens_tall_enough_for_its_fields() {
+    let fields = [
+        Field::text("name", "web"),
+        Field::text("ram", "8G"),
+        Field::action("Run", ""),
+    ];
+    let sizing = Sizing::of(&fields);
+    assert_eq!(sizing.view(Some(1), 12), 6);
+    assert_eq!(sizing.view(Some(30), 12), 12);
+    assert_eq!(sizing.view(Some(30), 4), 4);
+}
+
+#[test]
+fn a_pick_row_with_no_choice_shows_its_placeholder_and_keeps_an_empty_value() {
+    let options = vec![Choice::new("bootc", ""), Choice::new("image-builder", "")];
+    let empty = Field::pick("builder", options.clone(), None).placeholder("not set");
+    let chosen = Field::pick("builder", options, Some(1)).placeholder("not set");
+    assert_eq!(empty.shown(), "not set");
+    assert_eq!(empty.value(), "");
+    assert_eq!(chosen.shown(), "image-builder");
+}

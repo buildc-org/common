@@ -229,7 +229,8 @@ fn stepping_up_to_the_first_answer_scrolls_the_heading_back_into_view() {
     options.push(Choice::new("Power off", ""));
     let mut terminal = Terminal::new(TestBackend::new(60, 12)).unwrap();
     let mut state = ListState::default().with_selected(Some(options.len() - 2));
-    assert!(!framed(&mut terminal, &options, &mut state).contains("Recovery key:"));
+    let scrolled = framed(&mut terminal, &options, &mut state);
+    assert_eq!(scrolled.matches("Recovery key:").count(), 1, "{scrolled}");
     for _ in 0..options.len() {
         let from = state.selected();
         move_by(KeyCode::Up, &mut state, options.len());
@@ -238,6 +239,46 @@ fn stepping_up_to_the_first_answer_scrolls_the_heading_back_into_view() {
     }
     assert_eq!(state.selected(), Some(1));
     assert!(framed(&mut terminal, &options, &mut state).contains("Recovery key:"));
+    assert_eq!(state.offset(), 0);
+}
+
+fn three_groups() -> Vec<Choice> {
+    let mut options = Vec::new();
+    for group in ["Repository", "Image", "Modules"] {
+        options.push(Choice::new(group, "").heading());
+        options.extend((0..4).map(|line| Choice::new(format!("{group} {line}"), "")));
+    }
+    options
+}
+
+#[test]
+fn a_scrolled_group_keeps_its_heading_at_the_top_of_the_list() {
+    let options = three_groups();
+    let mut terminal = Terminal::new(TestBackend::new(60, 7)).unwrap();
+    let mut state = ListState::default().with_selected(Some(9));
+    let drawn = framed(&mut terminal, &options, &mut state);
+    // The test backend wraps each drawn line in quotes.
+    // Only the heading row starts with `Image`.
+    assert_eq!(drawn.matches("\"Image ").count(), 1, "{drawn}");
+    assert!(drawn.contains("> Image 3"), "{drawn}");
+    assert!(!drawn.contains("Repository"), "{drawn}");
+    assert!(drawn.contains("\u{2191} 7 more"), "{drawn}");
+    assert!(drawn.contains("\u{2193} 5 more"), "{drawn}");
+}
+
+#[test]
+fn a_heading_at_the_top_of_the_list_is_not_pinned_twice() {
+    let options = three_groups();
+    let mut state = ListState::default().with_selected(Some(6)).with_offset(5);
+    assert_eq!(pinned(&options, &mut state, 4), None);
+    assert_eq!(state.offset(), 5);
+}
+
+#[test]
+fn a_list_that_fits_pins_nothing() {
+    let options = three_groups();
+    let mut state = ListState::default().with_selected(Some(9)).with_offset(0);
+    assert_eq!(pinned(&options, &mut state, options.len()), None);
 }
 
 #[test]
@@ -295,4 +336,17 @@ fn the_hidden_key_sits_before_the_cancel_key() {
         with_hidden_key("a keys", 'h', "toggle hidden"),
         "a keys \u{2022} h toggle hidden"
     );
+}
+
+#[test]
+fn a_list_that_overflows_marks_the_options_above_and_below() {
+    let options: Vec<Choice> = (0..12)
+        .map(|at| Choice::new(format!("disk {at}"), ""))
+        .collect();
+    let mut terminal = Terminal::new(TestBackend::new(30, 8)).unwrap();
+    let mut state = ListState::default().with_selected(Some(6));
+    let drawn = framed(&mut terminal, &options, &mut state);
+    assert!(drawn.contains("disk 6"), "{drawn}");
+    assert!(drawn.contains("\u{2191}"), "{drawn}");
+    assert!(drawn.contains("\u{2193}"), "{drawn}");
 }
