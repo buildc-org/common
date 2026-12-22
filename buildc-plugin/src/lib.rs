@@ -1,7 +1,8 @@
-//! The program's standard output carries protocol lines alone.
-//! The program writes its own output to standard error.
+//! A plugin program writes protocol lines alone on its standard output and its own output on standard error.
 
 mod client;
 pub mod message;
+mod tool;
 
 pub use client::{Error, Filled, Ui, CLEANUP, OVERRAN};
+pub use tool::Runner;

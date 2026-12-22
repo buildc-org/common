@@ -8,6 +8,7 @@ description = "The plugin protocol between buildc and a plugin program"
 license = "Apache-2.0"
 
 [dependencies]
+libc = "0.2"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.154"
 
