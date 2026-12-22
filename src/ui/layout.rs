@@ -4,6 +4,7 @@ use crate::ui::form::*;
 use crate::ui::partition_bar::{chosen, placed, said};
 use crate::ui::progress::blend;
 use crate::ui::table;
+use crate::ui::term::{answered, frozen};
 use crate::ui::NO_CHOICES;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
@@ -200,7 +201,7 @@ pub(crate) fn laid_out(
             None => glyph,
         };
         let label_style = match here {
-            true if open.is_some() || table_focused => Style::new(),
+            true if open.is_some() || table_focused || frozen() => Style::new(),
             true => Style::new().fg(HIGHLIGHT).bold(),
             false if field.answerable() => Style::new(),
             false => Style::new().dim(),
@@ -267,8 +268,8 @@ pub(crate) fn laid_out(
         };
         let mut row = vec![
             Span::styled(
-                match (here, open.is_some()) {
-                    (true, false) => "> ",
+                match (here, open.is_some(), frozen()) {
+                    (true, false, false) => "> ",
                     _ => "  ",
                 },
                 label_style,
@@ -305,6 +306,7 @@ pub(crate) fn laid_out(
             )) && !editing;
             row.push(match &field.kind {
                 Kind::Secret { alert: true, .. } => Span::styled(value, Style::new().fg(ALERT)),
+                _ if answered() && !shows_hint => Span::styled(value, Style::new().fg(KEPT_ANSWER)),
                 Kind::Text { .. }
                 | Kind::Secret { .. }
                 | Kind::Action { .. }

@@ -52,6 +52,29 @@ pub(crate) fn room() -> Option<usize> {
 thread_local! {
     /// The open inline view has this height. A frame drawn inside the view cannot be taller than the view.
     static OPENED: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
+    static FROZEN: std::cell::Cell<Option<Kept>> = const { std::cell::Cell::new(None) };
+    static LAST_ROW: std::cell::Cell<u16> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Kept {
+    Answered,
+    Cancelled,
+}
+
+/// The calling widget draws one more frame before it returns. That frame stays in the terminal scrollback.
+pub(crate) fn freeze(kept: Kept) {
+    if CHROME.get().is_none() && OVERLAY.with(std::cell::Cell::get).is_none() {
+        FROZEN.with(|frozen| frozen.set(Some(kept)));
+    }
+}
+
+pub(crate) fn frozen() -> bool {
+    FROZEN.with(std::cell::Cell::get).is_some()
+}
+
+pub(crate) fn answered() -> bool {
+    FROZEN.with(std::cell::Cell::get) == Some(Kept::Answered)
 }
 
 pub(crate) const FRAME_ROWS: usize = 2;
@@ -112,8 +135,19 @@ pub(crate) fn close(mut terminal: DefaultTerminal) {
         eprint!("the terminal could not be measured or cleared after a resize: {err}\r\nthe drawn lines may stay on screen and `clear` removes them\r\n");
     }
     let origin = terminal.get_frame().area().as_position();
-    let _ = terminal.clear();
-    let _ = terminal.set_cursor_position(origin);
+    match FROZEN.with(|frozen| frozen.replace(None)) {
+        Some(_) => {
+            let last = origin.y + LAST_ROW.with(std::cell::Cell::get);
+            let _ = terminal.set_cursor_position((0, last));
+            // A blank row parts the kept frame from the output under it.
+            print!("\r\n\r\n");
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
+        None => {
+            let _ = terminal.clear();
+            let _ = terminal.set_cursor_position(origin);
+        }
+    }
     if let Err(err) = terminal.show_cursor() {
         eprint!("the cursor could not be shown again: {err}\r\n`tput cnorm` shows it\r\n");
     }
@@ -129,10 +163,15 @@ pub(crate) fn inline<T>(
 ) -> Result<T, Error> {
     let mut terminal = open(height)?;
     let outer = OPENED.with(|opened| opened.replace(Some(height)));
+    let outer_frozen = FROZEN.with(|frozen| frozen.replace(None));
     // The body's error returns only after `close` takes the terminal out of raw mode.
     let out = body(&mut terminal);
     OPENED.with(|opened| opened.set(outer));
+    if out.is_err() {
+        FROZEN.with(|frozen| frozen.set(None));
+    }
     close(terminal);
+    FROZEN.with(|frozen| frozen.set(outer_frozen));
     out
 }
 
@@ -167,9 +206,27 @@ pub(crate) fn render_with_title<B: Backend>(
                 let area = chrome(frame, title, head, rows, keys);
                 body(frame, area);
             });
+            if frozen() {
+                LAST_ROW.with(|last| last.set(last_text_row(frame.buffer_mut())));
+            }
         })
         .map(|_| ())
         .map_err(|err| Error::Failed(err.to_string()))
+}
+
+pub(crate) fn last_text_row(buffer: &ratatui::buffer::Buffer) -> u16 {
+    let area = buffer.area;
+    (0..area.height)
+        .rev()
+        .find(|row| {
+            (0..area.width).any(|column| {
+                buffer[(area.x + column, area.y + row)]
+                    .symbol()
+                    .chars()
+                    .any(|letter| !letter.is_whitespace())
+            })
+        })
+        .unwrap_or(0)
 }
 
 pub(crate) fn read_for(ms: u64) -> Result<Option<KeyCode>, Error> {

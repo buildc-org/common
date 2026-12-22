@@ -583,6 +583,7 @@ fn a_flagged_pair_is_drawn_red_on_its_values() {
                 value: "hunter2".to_string(),
                 alert: true,
                 placeholder: None,
+                again: false,
             },
             ..Field::secret("password", "")
         },
@@ -591,6 +592,7 @@ fn a_flagged_pair_is_drawn_red_on_its_values() {
                 value: "hunter3".to_string(),
                 alert: true,
                 placeholder: None,
+                again: false,
             },
             ..Field::secret("confirm", "")
         },
@@ -1051,5 +1053,77 @@ fn the_columns_line_up_after_the_values_and_the_about_line_shows_under_the_focus
             .contains(ratatui::style::Modifier::DIM),
         "{:?}",
         note.style
+    );
+}
+
+#[test]
+fn a_kept_answer_drops_the_cursor_greys_each_value_and_hides_the_secret_length() {
+    crate::ui::term::freeze(crate::ui::term::Kept::Answered);
+    let fields = [
+        Field::text("user", "core"),
+        Field::secret("password", "hunter2"),
+    ];
+    let (lines, _, _) = laid_out(
+        &fields,
+        &[0, 1],
+        0,
+        0,
+        &Mode::Rows,
+        &[],
+        None,
+        false,
+        &[],
+        &[],
+    );
+    assert_eq!(lines[0].spans[0].content, "  ", "{:?}", lines[0]);
+    for line in &lines[..2] {
+        let value = line.spans.last().expect("a value span");
+        assert_eq!(value.style.fg, Some(KEPT_ANSWER), "{line:?}");
+    }
+    let secret = lines[1].spans.last().expect("a value span");
+    assert_eq!(secret.content, "********");
+}
+
+#[test]
+fn a_live_answer_is_not_grey_and_a_kept_hint_is_not_grey() {
+    let fields = [
+        Field::text("user", "core"),
+        Field::text("note", "").placeholder("not set"),
+    ];
+    let draw = || {
+        laid_out(
+            &fields,
+            &[0, 1],
+            0,
+            0,
+            &Mode::Rows,
+            &[],
+            None,
+            false,
+            &[],
+            &[],
+        )
+        .0
+    };
+    let live = draw();
+    assert_ne!(
+        live[0].spans.last().expect("a value").style.fg,
+        Some(KEPT_ANSWER)
+    );
+    crate::ui::term::freeze(crate::ui::term::Kept::Answered);
+    let kept = draw();
+    assert_ne!(
+        kept[1].spans.last().expect("a hint").style.fg,
+        Some(KEPT_ANSWER)
+    );
+    let label = kept[0]
+        .spans
+        .iter()
+        .find(|span| span.content.contains("user"))
+        .expect("the row's label");
+    assert_ne!(
+        label.style.fg,
+        Some(HIGHLIGHT),
+        "a kept cursor row is not highlighted"
     );
 }

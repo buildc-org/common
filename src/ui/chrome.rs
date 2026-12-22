@@ -11,6 +11,7 @@ use ratatui::Frame;
 pub(crate) const GOOD: Color = Color::Rgb(0x6c, 0xe0, 0x7b);
 pub(crate) const AMBER: Color = Color::Rgb(0xff, 0xbf, 0x00);
 pub(crate) const ALERT: Color = Color::Rgb(0xff, 0x5c, 0x57);
+pub(crate) const KEPT_ANSWER: Color = Color::DarkGray;
 
 pub(crate) const WIDEST: u16 = 92;
 
@@ -199,7 +200,7 @@ pub(crate) fn chrome(
 }
 
 pub(crate) fn hint_row(keys: &str) -> &str {
-    match boxed() {
+    match boxed() || frozen() {
         true => "",
         false => keys,
     }

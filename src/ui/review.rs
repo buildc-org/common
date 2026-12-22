@@ -303,14 +303,24 @@ pub fn line_with_placeholder(
 ) -> Result<Option<String>, Error> {
     inline(LINE_ROWS, |terminal| {
         let mut typed = String::new();
+        let mut finished: Option<Option<String>> = None;
         loop {
             render(terminal, LINE_ROWS, LINE_KEYS, question, |frame, area| {
                 written(frame, area, question, prefix, &typed, default, placeholder)
             })?;
+            if let Some(done) = finished.take() {
+                return Ok(done);
+            }
             let Some(key) = read()? else { continue };
             match key {
-                KeyCode::Enter => return Ok(Some(typed)),
-                KeyCode::Esc => return Ok(None),
+                KeyCode::Enter => {
+                    freeze(Kept::Answered);
+                    finished = Some(Some(typed.clone()));
+                }
+                KeyCode::Esc => {
+                    freeze(Kept::Cancelled);
+                    finished = Some(None);
+                }
                 KeyCode::Backspace => {
                     typed.pop();
                 }
@@ -341,14 +351,24 @@ pub(crate) fn written(
         Constraint::Length(1),
     ])
     .areas(area);
+    let mut said = vec![Span::styled(
+        heading.to_string(),
+        Style::new().fg(ACCENT).bold(),
+    )];
+    if answered() {
+        let taken = match (typed.is_empty(), default) {
+            (true, Some(default)) => default,
+            _ => typed,
+        };
+        said.push(Span::styled(
+            format!("  {prefix}{taken}"),
+            Style::new().fg(KEPT_ANSWER),
+        ));
+        frame.render_widget(Line::from(said), head);
+        return;
+    }
     if !heading.is_empty() {
-        frame.render_widget(
-            Line::from(Span::styled(
-                heading.to_string(),
-                Style::new().fg(ACCENT).bold(),
-            )),
-            head,
-        );
+        frame.render_widget(Line::from(said), head);
     }
     let answer = match (typed.is_empty(), placeholder, default) {
         (true, Some(placeholder), _) => Span::styled(placeholder, Style::new().dim()),

@@ -37,6 +37,7 @@ pub enum Kind {
         value: String,
         alert: bool,
         placeholder: Option<String>,
+        again: bool,
     },
     Pick {
         options: Vec<Choice>,
@@ -145,6 +146,14 @@ impl Field {
         (!matches!(self.kind, Kind::Table { .. } | Kind::Gap)).then_some(&mut self.annotation)
     }
 
+    /// The form row repeats the secret row directly above it. The form refuses to submit until the two rows match.
+    pub fn again(mut self) -> Self {
+        if let Kind::Secret { again, .. } = &mut self.kind {
+            *again = true;
+        }
+        self
+    }
+
     pub fn placeholder(mut self, placeholder: &str) -> Self {
         if let Kind::Text {
             placeholder: held, ..
@@ -180,6 +189,7 @@ impl Field {
                 value: value.to_string(),
                 alert: false,
                 placeholder: None,
+                again: false,
             },
         )
     }
@@ -338,6 +348,7 @@ impl Field {
 
     pub(crate) fn shown(&self) -> String {
         match &self.kind {
+            Kind::Secret { value, .. } if frozen() && !value.is_empty() => "*".repeat(KEPT_MASK),
             Kind::Secret { value, .. } if !revealed() && !value.is_empty() => {
                 "*".repeat(value.chars().count())
             }
@@ -533,6 +544,7 @@ pub fn form(
                 mut caret,
                 mut entered,
             } = std::mem::take(&mut session);
+            let mut finished: Option<Filled> = None;
             loop {
                 let visible = shown(fields);
                 cursor = cursor.min(match actions.is_empty() {
@@ -551,12 +563,15 @@ pub fn form(
                     }
                 }
                 let flagged = alerted(fields, visited, &invalid);
+                let unmatched = unmatched_pairs(fields, visited, tried);
                 for (at, field) in fields.iter_mut().enumerate() {
                     if let Kind::Secret { alert, .. } = &mut field.kind {
-                        *alert = flagged.get(at).copied().unwrap_or(false);
+                        *alert =
+                            flagged.get(at).copied().unwrap_or(false) || unmatched.contains(&at);
                     }
                 }
-                let blocked = blocked(fields);
+                // Unmatched secret pairs block the submit without a message because the red rows show the user the reason.
+                let blocked = blocked(fields).or_else(|| (!pairs_match(fields)).then(String::new));
                 CARET.with(|step| step.set(caret));
                 let (lines, focus, tail) = laid_out(
                     fields,
@@ -595,6 +610,9 @@ pub fn form(
                             .with(|saved| *saved.borrow_mut() = Some(frame.buffer_mut().clone()));
                     },
                 )?;
+                if let Some(done) = finished.take() {
+                    return Ok(Some(done));
+                }
                 let key = match matches!(mode, Mode::Typing) && !caret_frozen() {
                     true => read_for(CARET_TICK_MS)?,
                     false => read()?,
@@ -608,14 +626,18 @@ pub fn form(
                 };
                 let Some(row) = at_row else {
                     match key {
-                        KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Filled::Left)),
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            end(&mut finished, Filled::Left);
+                            continue;
+                        }
                         KeyCode::Up | KeyCode::Char('k') => cursor = cursor.saturating_sub(1),
                         KeyCode::Left => button = button.saturating_sub(1),
                         KeyCode::Right => {
                             button = (button + 1).min(actions.len().saturating_sub(1))
                         }
                         KeyCode::Enter if button > 0 || blocked.is_none() => {
-                            return Ok(Some(Filled::Took(button)))
+                            end(&mut finished, Filled::Took(button));
+                            continue;
                         }
                         KeyCode::Enter => tried = true,
                         _ => {}
@@ -626,6 +648,12 @@ pub fn form(
                 match &mut mode {
                     Mode::Typing if leaves_changed(&fields[row], row, entered.as_ref(), key) => {
                         mark_visited(visited, row);
+                        let next = match key {
+                            KeyCode::Enter | KeyCode::Down => visible.get(cursor + 1),
+                            KeyCode::Up => cursor.checked_sub(1).and_then(|at| visible.get(at)),
+                            _ => None,
+                        };
+                        LEFT_FOR.with(|left| left.set(next.copied()));
                         return Ok(Some(Filled::Changed(row)));
                     }
                     Mode::Typing => match key {
@@ -638,7 +666,8 @@ pub fn form(
 
                             if cursor == visible.len() && actions.is_empty() {
                                 if blocked.is_none() {
-                                    return Ok(Some(Filled::Took(0)));
+                                    end(&mut finished, Filled::Took(0));
+                                    continue;
                                 }
                                 tried = true;
                             }
@@ -686,7 +715,10 @@ pub fn form(
                                 }
                             }
                             KeyCode::Esc | KeyCode::Char('q') => match always {
-                                true => return Ok(Some(Filled::Left)),
+                                true => {
+                                    end(&mut finished, Filled::Left);
+                                    continue;
+                                }
                                 false => mode = Mode::Rows,
                             },
                             KeyCode::Up | KeyCode::Char('k') => {
@@ -825,7 +857,10 @@ pub fn form(
                                     fields[row].push(letter);
                                     mode = Mode::Typing;
                                 }
-                                false if letter == 'q' => return Ok(Some(Filled::Left)),
+                                false if letter == 'q' => {
+                                    end(&mut finished, Filled::Left);
+                                    continue;
+                                }
                                 false => {}
                             }
                         }
@@ -838,7 +873,10 @@ pub fn form(
                             fields[row].pop();
                             mode = Mode::Typing;
                         }
-                        KeyCode::Esc | KeyCode::Char('q') => return Ok(Some(Filled::Left)),
+                        KeyCode::Esc | KeyCode::Char('q') => {
+                            end(&mut finished, Filled::Left);
+                            continue;
+                        }
                         KeyCode::Up | KeyCode::Char('k') => {
                             mode = backward(fields, &visible, &mut cursor)
                         }
@@ -1078,6 +1116,48 @@ pub(crate) fn form_room() -> usize {
         None => (WIDEST.min(to_cells(width())) as usize)
             .saturating_sub(2 + 2 * PAD_X as usize + MARGIN as usize),
     }
+}
+
+/// A kept secret row hides the length of the secret in the terminal scrollback.
+const KEPT_MASK: usize = 8;
+
+thread_local! {
+    static LEFT_FOR: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// The field that the user moved to when the form returned `Filled::Changed(changed)`.
+/// A calling command that reopens the form there keeps the user's Enter, Up or Down.
+pub fn reopen_at(changed: usize) -> usize {
+    LEFT_FOR.with(std::cell::Cell::take).unwrap_or(changed)
+}
+
+/// The form keeps its last frame only on a return through `end`. A `Changed`, `Opened` or `Table` return is not final and keeps nothing.
+fn end(finished: &mut Option<Filled>, filled: Filled) {
+    freeze(match filled {
+        Filled::Took(0) => Kept::Answered,
+        _ => Kept::Cancelled,
+    });
+    *finished = Some(filled);
+}
+
+fn pairs(fields: &[Field]) -> impl Iterator<Item = (usize, usize)> + '_ {
+    fields.iter().enumerate().skip(1).filter_map(|(at, field)| {
+        matches!(field.kind, Kind::Secret { again: true, .. }).then_some((at - 1, at))
+    })
+}
+
+pub(crate) fn pairs_match(fields: &[Field]) -> bool {
+    pairs(fields).all(|(first, again)| fields[first].value() == fields[again].value())
+}
+
+pub(crate) fn unmatched_pairs(fields: &[Field], visited: &[usize], tried: bool) -> Vec<usize> {
+    pairs(fields)
+        .filter(|(first, again)| {
+            let left = visited.contains(again) && !fields[*again].value().is_empty();
+            (left || tried) && fields[*first].value() != fields[*again].value()
+        })
+        .flat_map(|(first, again)| [first, again])
+        .collect()
 }
 
 fn mark_visited(visited: &mut Vec<usize>, row: usize) {

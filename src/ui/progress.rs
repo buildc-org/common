@@ -63,6 +63,11 @@ impl Progress {
         self.show()
     }
 
+    pub fn advance(&mut self) -> Result<(), Error> {
+        self.within += 1;
+        self.tick()
+    }
+
     pub fn note(&mut self, text: &str) -> Result<(), Error> {
         self.within += 1;
         if self.notes.len() == LOGGED {

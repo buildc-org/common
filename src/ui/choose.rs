@@ -321,6 +321,7 @@ pub(crate) fn pick_in<B: Backend>(
         let at = kept.iter().position(|at| *at == selected).unwrap_or(0);
         initial_state(&rows, at)
     };
+    let mut finished: Option<Picked> = None;
     loop {
         let (kept, rows) = visible(options, false, show_hidden);
         render(
@@ -330,6 +331,9 @@ pub(crate) fn pick_in<B: Backend>(
             question,
             |frame, area| draw(frame, area, question, &rows, None, &legend, &mut state),
         )?;
+        if let Some(done) = finished.take() {
+            return Ok(done);
+        }
         let Some(key) = read()? else {
             if reopen_above.is_some_and(grew) {
                 let at = state.selected().and_then(|row| kept.get(row)).copied();
@@ -342,11 +346,20 @@ pub(crate) fn pick_in<B: Backend>(
                 let at = state.selected().and_then(|row| kept.get(row)).copied();
                 match at {
                     Some(at) if !available(options, at) => {}
-                    Some(at) => return Ok(Picked::Chosen(Some(at))),
-                    None => return Ok(Picked::Chosen(None)),
+                    Some(at) => {
+                        freeze(Kept::Answered);
+                        finished = Some(Picked::Chosen(Some(at)));
+                    }
+                    None => {
+                        freeze(Kept::Cancelled);
+                        finished = Some(Picked::Chosen(None));
+                    }
                 }
             }
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(Picked::Chosen(None)),
+            KeyCode::Esc | KeyCode::Char('q') => {
+                freeze(Kept::Cancelled);
+                finished = Some(Picked::Chosen(None));
+            }
             KeyCode::Char('h') if reveal.is_some() => {
                 let held = state.selected().and_then(|row| kept.get(row)).copied();
                 show_hidden = !show_hidden;
@@ -421,6 +434,7 @@ pub(crate) fn toggle<B: Backend>(
     let mut show_hidden = false;
     let dimmed = options.iter().any(|choice| choice.dim);
     let reveal = hidden_key(options);
+    let mut finished: Option<Answer> = None;
     loop {
         let (kept, rows) = visible(options, hide, show_hidden);
         let marked: Vec<usize> = kept
@@ -452,9 +466,15 @@ pub(crate) fn toggle<B: Backend>(
                 )
             },
         )?;
+        if let Some(done) = finished.take() {
+            return Ok(done);
+        }
         let Some(key) = read()? else { continue };
         match key {
-            KeyCode::Enter => return Ok(Answer::Chosen(on)),
+            KeyCode::Enter => {
+                freeze(Kept::Answered);
+                finished = Some(Answer::Chosen(on.clone()));
+            }
             KeyCode::Char(' ') => match state.selected().and_then(|row| kept.get(row)) {
                 Some(at) if available(options, *at) => flip(&mut on, *at, options),
                 _ => {}
@@ -469,7 +489,10 @@ pub(crate) fn toggle<B: Backend>(
                 show_hidden = !show_hidden;
                 reselect(&mut state, held, &visible(options, hide, show_hidden).0);
             }
-            KeyCode::Esc | KeyCode::Char('q') => return Ok(Answer::Cancelled),
+            KeyCode::Esc | KeyCode::Char('q') => {
+                freeze(Kept::Cancelled);
+                finished = Some(Answer::Cancelled);
+            }
             code => move_by(code, &mut state, kept.len()),
         }
     }
@@ -595,16 +618,28 @@ pub(crate) fn draw(
     .areas(area);
 
     if !heading.is_empty() {
-        frame.render_widget(
-            Line::from(Span::styled(
-                heading.to_string(),
-                Style::new().fg(ACCENT).bold(),
-            )),
-            head,
-        );
+        let mut spans = vec![Span::styled(
+            heading.to_string(),
+            Style::new().fg(ACCENT).bold(),
+        )];
+        if answered() {
+            let taken: Vec<&str> = match on {
+                Some(on) => on.iter().map(|at| options[*at].label.as_str()).collect(),
+                None => state
+                    .selected()
+                    .map(|at| options[at].label.as_str())
+                    .into_iter()
+                    .collect(),
+            };
+            spans.push(Span::styled(
+                format!("  {}", taken.join(", ")),
+                Style::new().fg(KEPT_ANSWER),
+            ));
+        }
+        frame.render_widget(Line::from(spans), head);
     }
 
-    let selected = state.selected();
+    let selected = state.selected().filter(|_| !frozen());
     let line = |at: usize| {
         let choice = &options[at];
         let mark = match on {
@@ -671,10 +706,14 @@ pub(crate) fn draw(
         }
         None => listed,
     };
+    let highlight = match frozen() {
+        true => Style::new(),
+        false => Style::new().fg(HIGHLIGHT).bold(),
+    };
     frame.render_stateful_widget(
         List::new(items)
             .highlight_spacing(HighlightSpacing::Never)
-            .highlight_style(Style::new().fg(HIGHLIGHT).bold()),
+            .highlight_style(highlight),
         listed,
         state,
     );
