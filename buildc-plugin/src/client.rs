@@ -1,7 +1,7 @@
 use crate::message::{
     Ask, Choice, Chosen, Field, FromPlugin, Hello, HookInput, Progress, Question, ToPlugin, VERSION,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -65,6 +65,7 @@ pub enum Filled {
 pub struct Ui {
     terminal: bool,
     hook: Option<HookInput>,
+    options: Map<String, Value>,
     out: Box<dyn Write + Send>,
     replies: Receiver<Result<ToPlugin, String>>,
     shared: Arc<Shared>,
@@ -119,6 +120,7 @@ impl Ui {
         Ok(Self {
             terminal: hello.terminal,
             hook: hello.hook,
+            options: hello.options,
             out,
             replies,
             shared,
@@ -255,6 +257,10 @@ impl Ui {
                     .collect()
             })
             .ok_or_else(|| wrong(id, &answer))
+    }
+
+    pub fn options(&self) -> &Map<String, Value> {
+        &self.options
     }
 
     pub fn hook(&self) -> Option<&HookInput> {
@@ -432,6 +438,15 @@ mod tests {
             |_| {},
         );
         (ui, written, buildc)
+    }
+
+    #[test]
+    fn the_options_of_the_first_message_reach_the_plugin() {
+        let hello = r#"{"buildc": "0.2.11", "versions": [1], "terminal": true, "options": {"ram": "8G", "tpm": true}}"#;
+        let (ui, _, _buildc) = connect(&[hello]);
+        let ui = ui.expect("the plugin connects");
+        assert_eq!(ui.options().get("tpm"), Some(&Value::Bool(true)));
+        assert_eq!(ui.options().get("ram"), Some(&Value::from("8G")));
     }
 
     #[test]

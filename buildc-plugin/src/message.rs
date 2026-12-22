@@ -19,6 +19,8 @@ pub struct Hello {
     pub terminal: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook: Option<HookInput>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub options: Map<String, Value>,
 }
 
 #[derive(Debug, PartialEq, Clone, Copy, Serialize, Deserialize)]
@@ -597,6 +599,10 @@ mod tests {
                 enabled: Vec::new(),
                 plan: "/plan/plan.json".into(),
             }),
+            options: Map::from_iter([
+                ("ram".to_string(), Value::from("8G")),
+                ("tpm".to_string(), Value::from(false)),
+            ]),
         };
         assert_eq!(
             serde_json::from_str::<Hello>(&hello.line()).expect("the line parses"),
