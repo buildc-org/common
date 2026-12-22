@@ -34,6 +34,8 @@ pub enum Error {
     Cancelled,
     Refused(String),
     Broken(String),
+    /// A tool or a change of the plugin program failed.
+    Failed(String),
 }
 
 impl std::fmt::Display for Error {
@@ -41,12 +43,18 @@ impl std::fmt::Display for Error {
         match self {
             Self::Cancelled => f.write_str("the user cancelled"),
             Self::Refused(reason) => write!(f, "buildc refused the question: {reason}"),
-            Self::Broken(said) => f.write_str(said),
+            Self::Broken(said) | Self::Failed(said) => f.write_str(said),
         }
     }
 }
 
 impl std::error::Error for Error {}
+
+impl From<String> for Error {
+    fn from(said: String) -> Self {
+        Self::Failed(said)
+    }
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Filled {
@@ -117,12 +125,12 @@ impl Ui {
         })
     }
 
-    /// A user can answer a question. Without a user, buildc answers each question with its default or refuses it.
+    /// A user can answer a question.
     pub fn terminal(&self) -> bool {
         self.terminal
     }
 
-    /// The cleanup runs on the reader thread when buildc cancels. The plugin program then exits 0.
+    /// The cleanup runs on another thread when buildc cancels. The program exits 0 when the cleanup returns.
     /// If the cancel has already arrived, then the cleanup runs at once and this call does not return.
     /// A later call replaces the cleanup that an earlier call registered.
     pub fn on_cancel(&self, cleanup: impl FnOnce() + Send + 'static) {
