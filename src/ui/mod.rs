@@ -41,7 +41,7 @@ pub use choose::{
     select, select_current, Answer, Choice, WINDOW_WIDTH,
 };
 pub use chrome::{in_overlay, in_titled_overlay, PANEL_ROOM, ROW_ROOM};
-pub use form::{form, opens_at, Field, Filled, HeaderLine, Kind};
+pub use form::{form, opens_at, reopen_at, Field, Filled, HeaderLine, Kind};
 pub use menu::MenuItem;
 pub use partition_bar::Hole;
 pub use progress::Progress;

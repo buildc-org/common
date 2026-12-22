@@ -147,3 +147,54 @@ fn a_pick_row_with_no_choice_shows_its_placeholder_and_keeps_an_empty_value() {
     assert_eq!(empty.value(), "");
     assert_eq!(chosen.shown(), "image-builder");
 }
+
+#[test]
+fn a_password_pair_is_marked_only_after_its_second_row_is_left() {
+    let fields = [
+        Field::secret("password", "hunter2"),
+        Field::secret("password again", "hunter3").again(),
+    ];
+    assert_eq!(unmatched_pairs(&fields, &[0], false), Vec::<usize>::new());
+    assert_eq!(unmatched_pairs(&fields, &[0, 1], false), [0, 1]);
+    assert!(!pairs_match(&fields));
+}
+
+#[test]
+fn a_tried_submit_marks_a_pair_whose_second_row_was_never_entered() {
+    let fields = [
+        Field::secret("password", "hunter2"),
+        Field::secret("password again", "").again(),
+    ];
+    assert_eq!(unmatched_pairs(&fields, &[], false), Vec::<usize>::new());
+    assert_eq!(unmatched_pairs(&fields, &[], true), [0, 1]);
+}
+
+#[test]
+fn a_matching_password_pair_lets_the_form_submit() {
+    let fields = [
+        Field::secret("password", "hunter2"),
+        Field::secret("password again", "hunter2").again(),
+    ];
+    assert!(pairs_match(&fields));
+    assert_eq!(
+        unmatched_pairs(&fields, &[0, 1], false),
+        Vec::<usize>::new()
+    );
+}
+
+#[test]
+fn a_pair_is_found_wherever_its_rows_sit() {
+    let fields = [
+        Field::text("user", "core"),
+        Field::secret("password", "hunter2"),
+        Field::secret("password again", "hunter3").again(),
+    ];
+    assert_eq!(unmatched_pairs(&fields, &[2], false), [1, 2]);
+}
+
+#[test]
+fn a_kept_empty_secret_shows_its_placeholder() {
+    crate::ui::term::freeze(crate::ui::term::Kept::Answered);
+    let field = Field::secret("password", "").placeholder("not set");
+    assert_eq!(field.shown(), "not set");
+}
