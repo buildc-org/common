@@ -226,6 +226,18 @@ impl Ui {
             id,
             Ask::Secret {
                 text: text.to_string(),
+                twice: false,
+            },
+        )
+    }
+
+    /// buildc answers once the user types the same secret on both rows.
+    pub fn secret_twice(&mut self, id: &str, text: &str) -> Result<String, Error> {
+        self.text(
+            id,
+            Ask::Secret {
+                text: text.to_string(),
+                twice: true,
             },
         )
     }
@@ -489,6 +501,21 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn a_secret_asked_twice_says_twice_and_returns_the_answer() {
+        let (ui, written, _open) = connect(&[HELLO, r#"{"id": "password", "answer": "hunter2"}"#]);
+        let answer = ui
+            .expect("the handshake succeeds")
+            .secret_twice("password", "password")
+            .expect("buildc answered the secret");
+        assert_eq!(answer, "hunter2");
+        assert!(
+            written.lines()[1].contains(r#""twice":true"#),
+            "{:?}",
+            written.lines()
+        );
     }
 
     #[test]

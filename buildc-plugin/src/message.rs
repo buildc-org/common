@@ -94,6 +94,8 @@ pub enum Ask {
     },
     Secret {
         text: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        twice: bool,
     },
     Form {
         title: String,
@@ -128,7 +130,15 @@ pub enum FieldKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         default: Option<String>,
     },
-    Secret,
+    Secret {
+        /// buildc asks the secret on two rows and answers once both rows match.
+        #[serde(default, skip_serializing_if = "is_false")]
+        twice: bool,
+    },
+    /// The answer leaves this field out.
+    Fixed {
+        value: String,
+    },
     Choose {
         choices: Vec<Choice>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -249,7 +259,7 @@ impl Ask {
             | Self::Choose { text, .. }
             | Self::Multi { text, .. }
             | Self::Line { text, .. }
-            | Self::Secret { text } => text,
+            | Self::Secret { text, .. } => text,
             Self::Form { title, .. } => title,
         }
     }
@@ -295,7 +305,7 @@ impl Ask {
                 default.as_deref().map_or(Ok(()), text)?;
                 placeholder.as_deref().map_or(Ok(()), text)
             }
-            Self::Secret { text: said } => text(said),
+            Self::Secret { text: said, .. } => text(said),
             Self::Form { title, fields } => {
                 text(title)?;
                 if fields.len() > MAX_FIELDS {
@@ -317,7 +327,8 @@ impl Field {
         self.about.as_deref().map_or(Ok(()), text)?;
         match &self.kind {
             FieldKind::Line { default } => default.as_deref().map_or(Ok(()), text),
-            FieldKind::Secret | FieldKind::Confirm { .. } => Ok(()),
+            FieldKind::Secret { .. } | FieldKind::Confirm { .. } => Ok(()),
+            FieldKind::Fixed { value } => text(value),
             FieldKind::Choose { choices, default } => {
                 listed(choices)?;
                 default
@@ -391,6 +402,14 @@ fn listed(choices: &[Choice]) -> Result<(), String> {
     })
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+fn is_false(flag: &bool) -> bool {
+    !flag
+}
+
 fn text(said: &str) -> Result<(), String> {
     if said.chars().count() > MAX_TEXT {
         return Err(format!("a text holds more than {MAX_TEXT} characters"));
@@ -459,6 +478,29 @@ mod tests {
         );
         assert_eq!(fields[1].kind, FieldKind::Confirm { default: false });
         assert!(fields[1].optional);
+    }
+
+    #[test]
+    fn a_password_form_carries_a_fixed_user_and_a_secret_asked_twice() {
+        let line = r#"{"id": "password", "ask": "form", "title": "Temporary user", "fields": [{"id": "user", "label": "user", "kind": "fixed", "value": "x"}, {"id": "password", "label": "password", "kind": "secret", "twice": true}]}"#;
+        let message = FromPlugin::parse(line).expect("the form parses");
+        let FromPlugin::Question(Question {
+            ask: Ask::Form { fields, .. },
+            ..
+        }) = &message
+        else {
+            panic!("the line is a form question");
+        };
+        assert_eq!(fields[0].kind, FieldKind::Fixed { value: "x".into() });
+        assert_eq!(fields[1].kind, FieldKind::Secret { twice: true });
+        assert_eq!(FromPlugin::parse(&message.line()), Ok(message));
+    }
+
+    #[test]
+    fn a_secret_field_without_twice_reads_as_asked_once_and_writes_no_twice() {
+        let line = r#"{"id": "key", "ask": "form", "title": "Key", "fields": [{"id": "key", "label": "key", "kind": "secret"}]}"#;
+        let message = FromPlugin::parse(line).expect("the form parses");
+        assert!(!message.line().contains("twice"), "{}", message.line());
     }
 
     #[test]
