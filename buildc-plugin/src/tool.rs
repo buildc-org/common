@@ -1,8 +1,12 @@
 use crate::{Error, Ui};
 use std::io::{Read, Write};
+use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+const GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Stop {
@@ -20,7 +24,15 @@ impl Stop {
             .lock()
             .expect("no thread panics while it holds the running tool");
         if let Some(pid) = *running {
-            terminate(pid);
+            signal_group(pid, libc::SIGTERM);
+            let (held, waited) = self
+                .reaped
+                .wait_timeout_while(running, GRACE, |running| running.is_some())
+                .expect("no thread panics while it holds the running tool");
+            running = held;
+            if let (true, Some(pid)) = (waited.timed_out(), *running) {
+                signal_group(pid, libc::SIGKILL);
+            }
         }
         while running.is_some() {
             running = self
@@ -152,6 +164,7 @@ impl Runner {
             return Err(Error::Cancelled);
         }
         let child = command
+            .process_group(0)
             .spawn()
             .map_err(|err| Error::Failed(format!("{} did not start: {err}", described(command))))?;
         *running = Some(child.id());
@@ -195,14 +208,14 @@ fn wait_unreaped(pid: u32) -> std::io::Result<()> {
     }
 }
 
-/// `pid` must name a child that is not yet reaped. The kernel can give a reaped process ID to another process.
-fn terminate(pid: u32) {
+/// The calling command holds the running-tool lock while the tool is unreaped. The kernel can reuse the ID of a reaped process.
+fn signal_group(pid: u32, signal: libc::c_int) {
     let pid = libc::pid_t::try_from(pid).expect("Linux process IDs fit in pid_t");
-    // SAFETY: kill takes no pointer and touches no memory of this program.
-    let sent = unsafe { libc::kill(pid, libc::SIGTERM) };
+    // SAFETY: kill takes two integers and reads no memory of this program.
+    let sent = unsafe { libc::kill(-pid, signal) };
     if sent != 0 {
         eprintln!(
-            "the plugin could not stop process {pid}: {}",
+            "the plugin could not stop process group {pid}: {}",
             std::io::Error::last_os_error()
         );
     }
@@ -247,6 +260,52 @@ mod tests {
         assert_eq!(ran, Err(Error::Cancelled));
         assert!(started.elapsed() < Duration::from_secs(10));
         assert!(cancel.join().expect("the cancel thread does not panic"));
+    }
+
+    #[test]
+    fn a_tool_that_ignores_the_cancel_is_killed_in_time_for_the_cleanup() {
+        let runner = detached();
+        let stop = Arc::clone(&runner.stop);
+        let cancel = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let cancelled = Instant::now();
+            stop.cancel(|| {});
+            cancelled.elapsed()
+        });
+        let ran = runner.run(Command::new("sh").args(["-c", "trap '' TERM; sleep 30"]));
+        assert_eq!(ran, Err(Error::Cancelled));
+        let took = cancel.join().expect("the cancel thread does not panic");
+        assert!(took >= GRACE && took < crate::client::CLEANUP, "{took:?}");
+    }
+
+    #[test]
+    fn a_cancel_also_stops_a_process_that_the_tool_started() {
+        let dir = std::env::temp_dir().join(format!("buildc-plugin-group-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("the test creates its own folder");
+        let said = dir.join("pid");
+        let runner = detached();
+        let stop = Arc::clone(&runner.stop);
+        let cancel = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            stop.cancel(|| {});
+        });
+        let script = format!("sleep 30 & echo $! > {}; wait", said.display());
+        let ran = runner.run(Command::new("sh").args(["-c", &script]));
+        cancel.join().expect("the cancel thread does not panic");
+        assert_eq!(ran, Err(Error::Cancelled));
+        let pid: libc::pid_t = std::fs::read_to_string(&said)
+            .expect("the tool wrote the pid of its sleep")
+            .trim()
+            .parse()
+            .expect("the pid is a number");
+        std::fs::remove_dir_all(&dir).expect("the test removes its own folder");
+        let since = Instant::now();
+        // SAFETY: kill takes two integers and reads no memory of this program.
+        while unsafe { libc::kill(pid, 0) } == 0 && since.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // SAFETY: kill takes two integers and reads no memory of this program.
+        assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "sleep {pid} still runs");
     }
 
     #[test]
