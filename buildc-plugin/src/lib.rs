@@ -2,6 +2,7 @@
 
 mod client;
 pub mod message;
+pub mod options;
 mod tool;
 
 pub use client::{Error, Filled, Ui, CLEANUP, OVERRAN};
