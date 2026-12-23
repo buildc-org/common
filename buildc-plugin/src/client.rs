@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// After a cancel, the plugin program has this long to end before the library exits it with OVERRAN.
-pub const CLEANUP: Duration = Duration::from_secs(5);
+pub const CLEANUP: Duration = Duration::from_secs(60);
 
 /// A plugin that the cleanup limit ended exits with this code. "timeout" exits with the same code.
 pub const OVERRAN: i32 = 124;
@@ -19,6 +19,7 @@ struct Shared {
     cancelled: AtomicBool,
     cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     exit: fn(i32),
+    limit: Duration,
 }
 
 impl Shared {
@@ -77,6 +78,7 @@ impl Ui {
             std::io::BufReader::new(std::io::stdin()),
             Box::new(std::io::stdout()),
             |code| std::process::exit(code),
+            CLEANUP,
         )
     }
 
@@ -84,6 +86,7 @@ impl Ui {
         mut input: impl BufRead + Send + 'static,
         mut out: Box<dyn Write + Send>,
         exit: fn(i32),
+        limit: Duration,
     ) -> Result<Self, Error> {
         let mut first = String::new();
         let read = input
@@ -114,6 +117,7 @@ impl Ui {
             cancelled: AtomicBool::new(false),
             cleanup: Mutex::new(None),
             exit,
+            limit,
         });
         let held = Arc::clone(&shared);
         std::thread::spawn(move || read_replies(input, &replies_to, &held));
@@ -379,9 +383,9 @@ fn read_replies(
         }
     }
     shared.cancelled.store(true, Ordering::SeqCst);
-    let exit = shared.exit;
+    let (exit, limit) = (shared.exit, shared.limit);
     std::thread::spawn(move || {
-        std::thread::sleep(CLEANUP);
+        std::thread::sleep(limit);
         exit(OVERRAN);
     });
     let taken = shared
@@ -448,6 +452,7 @@ mod tests {
             std::io::BufReader::new(reader),
             Box::new(written.clone()),
             |_| {},
+            CLEANUP,
         );
         (ui, written, buildc)
     }
@@ -670,6 +675,7 @@ mod tests {
             std::io::BufReader::new(reader),
             Box::new(written.clone()),
             |_| {},
+            CLEANUP,
         )
         .expect("the handshake succeeds");
         let clean_up_and_exit = Arc::new(AtomicBool::new(false));
@@ -700,6 +706,7 @@ mod tests {
             std::io::BufReader::new(reader),
             Box::new(Written::default()),
             |_| {},
+            CLEANUP,
         )
         .expect("the handshake succeeds");
         assert_eq!(ui.note("working"), Ok(()));
@@ -726,6 +733,7 @@ mod tests {
             cancelled: AtomicBool::new(true),
             cleanup: Mutex::new(None),
             exit: |code| EXITED.store(code, Ordering::SeqCst),
+            limit: CLEANUP,
         });
         let clean_up_and_exit = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&clean_up_and_exit);
@@ -737,26 +745,28 @@ mod tests {
     static OVERRAN_AT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
     #[test]
-    fn a_cleanup_that_hangs_still_ends_the_plugin_5_seconds_after_the_cancel() {
+    fn a_cleanup_that_hangs_still_ends_the_plugin_at_the_limit_after_the_cancel() {
         let (reader, mut buildc) = std::io::pipe().expect("the test opens a pipe");
         writeln!(buildc, "{HELLO}").expect("the test writes to its own pipe");
+        let limit = Duration::from_secs(1);
         let ui = Ui::over(
             std::io::BufReader::new(reader),
             Box::new(Written::default()),
             |code| {
                 OVERRAN_AT.store(code, Ordering::SeqCst);
             },
+            limit,
         )
         .expect("the handshake succeeds");
-        ui.on_cancel(|| std::thread::sleep(Duration::from_secs(8)));
+        ui.on_cancel(|| std::thread::sleep(Duration::from_secs(4)));
         writeln!(buildc, r#"{{"cancel": true}}"#).expect("the test writes to its own pipe");
         let since = std::time::Instant::now();
-        while OVERRAN_AT.load(Ordering::SeqCst) == -1 && since.elapsed() < Duration::from_secs(7) {
+        while OVERRAN_AT.load(Ordering::SeqCst) == -1 && since.elapsed() < 3 * limit {
             std::thread::sleep(Duration::from_millis(20));
         }
         assert_eq!(OVERRAN_AT.load(Ordering::SeqCst), OVERRAN);
         assert!(
-            since.elapsed() < Duration::from_secs(6),
+            since.elapsed() < 2 * limit,
             "the limit counts from the cancel"
         );
     }
