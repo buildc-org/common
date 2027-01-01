@@ -7,26 +7,37 @@ use std::path::{Path, PathBuf};
 pub enum Change {
     Created,
     Updated(String),
-    Listed { note: String, items: Vec<Item> },
+    Listed(Vec<Item>),
 }
 
 #[derive(Clone)]
 pub struct Item {
     pub path: Vec<String>,
     pub description: String,
+    pub removed: bool,
 }
 
 fn mark(change: &Change) -> String {
-    let symbol = match change {
-        Change::Created => "+",
-        Change::Updated(_) | Change::Listed { .. } => "~",
-    };
-    match colour() {
-        false => format!("{symbol} "),
-        true => match change {
-            Change::Created => format!("{} ", symbol.green()),
-            Change::Updated(_) | Change::Listed { .. } => format!("{} ", symbol.yellow()),
+    match change {
+        Change::Created => added(),
+        Change::Updated(_) | Change::Listed(_) => match colour() {
+            false => "~ ".to_string(),
+            true => format!("{} ", "~".yellow()),
         },
+    }
+}
+
+fn added() -> String {
+    match colour() {
+        false => "+ ".to_string(),
+        true => format!("{} ", "+".green()),
+    }
+}
+
+fn removed() -> String {
+    match colour() {
+        false => "- ".to_string(),
+        true => format!("{} ", "-".red()),
     }
 }
 
@@ -108,7 +119,7 @@ fn walk(
             }
         };
         out.push((shown, describe(&path, child.change.as_ref())));
-        if let Some(Change::Listed { items, .. }) = &child.change {
+        if let Some(Change::Listed(items)) = &child.change {
             list(items, &format!("{prefix}{carry}"), out);
         }
         walk(child, &path, &format!("{prefix}{carry}"), describe, out);
@@ -155,7 +166,10 @@ fn grow<'a>(branch: &Branch<'a>, prefix: &str, out: &mut Vec<(String, usize, &'a
             true => ("└── ", "    "),
             false => ("├── ", "│   "),
         };
-        let sign = child.item.map_or(String::new(), |_| mark(&Change::Created));
+        let sign = child.item.map_or(String::new(), |item| match item.removed {
+            true => removed(),
+            false => added(),
+        });
         // The width counts the mark as two columns because a coloured mark holds escape codes that take no column.
         let width =
             format!("{prefix}{turn}{name}").chars().count() + 2 * usize::from(child.item.is_some());
@@ -218,18 +232,19 @@ mod tests {
         let item = |path: &[&str], description: &str| Item {
             path: path.iter().map(ToString::to_string).collect(),
             description: description.into(),
+            removed: false,
         };
         let lines = drawn(&[(
             "one.image.kdl",
-            Change::Listed {
-                note: String::new(),
-                items: vec![
-                    item(&["media-codecs"], "Media codecs"),
-                    item(&["media-codecs", "rpm-fusion"], "RPM Fusion"),
-                    item(&["hardware", "nvidia", "driver"], "NVIDIA drivers"),
-                    item(&["bare"], ""),
-                ],
-            },
+            Change::Listed(vec![
+                Item {
+                    removed: true,
+                    ..item(&["media-codecs", "negativo17"], "")
+                },
+                item(&["media-codecs", "rpm-fusion"], "RPM Fusion"),
+                item(&["hardware", "nvidia", "driver"], "NVIDIA drivers"),
+                item(&["bare"], ""),
+            ]),
         )]);
         let shown: Vec<String> = lines
             .iter()
@@ -242,7 +257,8 @@ mod tests {
             shown,
             [
                 "└── ~ one.image.kdl",
-                "    ├── + media-codecs      Media codecs",
+                "    ├── media-codecs",
+                "    │   ├── - negativo17",
                 "    │   └── + rpm-fusion    RPM Fusion",
                 "    ├── hardware",
                 "    │   └── nvidia",
