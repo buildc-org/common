@@ -7,18 +7,25 @@ use std::path::{Path, PathBuf};
 pub enum Change {
     Created,
     Updated(String),
+    Listed { note: String, items: Vec<Item> },
+}
+
+#[derive(Clone)]
+pub struct Item {
+    pub path: Vec<String>,
+    pub description: String,
 }
 
 fn mark(change: &Change) -> String {
     let symbol = match change {
         Change::Created => "+",
-        Change::Updated(_) => "~",
+        Change::Updated(_) | Change::Listed { .. } => "~",
     };
     match colour() {
         false => format!("{symbol} "),
         true => match change {
             Change::Created => format!("{} ", symbol.green()),
-            Change::Updated(_) => format!("{} ", symbol.yellow()),
+            Change::Updated(_) | Change::Listed { .. } => format!("{} ", symbol.yellow()),
         },
     }
 }
@@ -101,7 +108,60 @@ fn walk(
             }
         };
         out.push((shown, describe(&path, child.change.as_ref())));
+        if let Some(Change::Listed { items, .. }) = &child.change {
+            list(items, &format!("{prefix}{carry}"), out);
+        }
         walk(child, &path, &format!("{prefix}{carry}"), describe, out);
+    }
+}
+
+#[derive(Default)]
+struct Branch<'a> {
+    children: Vec<(&'a str, Self)>,
+    item: Option<&'a Item>,
+}
+
+fn list(items: &[Item], prefix: &str, out: &mut Vec<(String, String)>) {
+    let mut top = Branch::default();
+    for item in items {
+        let mut branch = &mut top;
+        for part in &item.path {
+            let at = match branch.children.iter().position(|(name, _)| name == part) {
+                Some(at) => at,
+                None => {
+                    branch.children.push((part, Branch::default()));
+                    branch.children.len() - 1
+                }
+            };
+            branch = &mut branch.children[at].1;
+        }
+        branch.item = Some(item);
+    }
+    let mut lines = Vec::new();
+    grow(&top, prefix, &mut lines);
+    let widest = lines.iter().map(|(_, width, _)| *width).max().unwrap_or(0);
+    for (shown, width, said) in lines {
+        let gap = match said.is_empty() {
+            true => 0,
+            false => widest - width + 2,
+        };
+        out.push((format!("{shown}{}", " ".repeat(gap)), said.to_string()));
+    }
+}
+
+fn grow<'a>(branch: &Branch<'a>, prefix: &str, out: &mut Vec<(String, usize, &'a str)>) {
+    for (index, (name, child)) in branch.children.iter().enumerate() {
+        let (turn, carry) = match index + 1 == branch.children.len() {
+            true => ("└── ", "    "),
+            false => ("├── ", "│   "),
+        };
+        let sign = child.item.map_or(String::new(), |_| mark(&Change::Created));
+        // The width counts the mark as two columns because a coloured mark holds escape codes that take no column.
+        let width =
+            format!("{prefix}{turn}{name}").chars().count() + 2 * usize::from(child.item.is_some());
+        let said = child.item.map_or("", |item| item.description.as_str());
+        out.push((format!("{prefix}{turn}{sign}{name}"), width, said));
+        grow(child, &format!("{prefix}{carry}"), out);
     }
 }
 
@@ -151,5 +211,44 @@ mod tests {
         assert_eq!(lines[2].1, "rewritten by hand");
         assert_eq!(lines[3].1, "");
         assert_eq!(lines[4].1, "");
+    }
+
+    #[test]
+    fn the_items_of_a_file_hang_below_it_with_their_descriptions_in_one_column() {
+        let item = |path: &[&str], description: &str| Item {
+            path: path.iter().map(ToString::to_string).collect(),
+            description: description.into(),
+        };
+        let lines = drawn(&[(
+            "one.image.kdl",
+            Change::Listed {
+                note: String::new(),
+                items: vec![
+                    item(&["media-codecs"], "Media codecs"),
+                    item(&["media-codecs", "rpm-fusion"], "RPM Fusion"),
+                    item(&["hardware", "nvidia", "driver"], "NVIDIA drivers"),
+                    item(&["bare"], ""),
+                ],
+            },
+        )]);
+        let shown: Vec<String> = lines
+            .iter()
+            .map(|(shown, said)| match said.is_empty() {
+                true => shown.clone(),
+                false => format!("{shown}  {said}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "└── ~ one.image.kdl",
+                "    ├── + media-codecs      Media codecs",
+                "    │   └── + rpm-fusion    RPM Fusion",
+                "    ├── hardware",
+                "    │   └── nvidia",
+                "    │       └── + driver    NVIDIA drivers",
+                "    └── + bare",
+            ]
+        );
     }
 }
