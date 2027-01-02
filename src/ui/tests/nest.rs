@@ -45,6 +45,7 @@ fn nest_drawn_at(
                     rows: &rows,
                     open,
                     on,
+                    show_hidden: false,
                     filter,
                     legend: NEST,
                 },
@@ -62,6 +63,78 @@ fn a_hidden_option_is_omitted_until_shown() {
     let open = vec![true; nodes.len()];
     assert_eq!(shown(&nodes, &options, &open, "", false, false), vec![0]);
     assert_eq!(shown(&nodes, &options, &open, "", false, true), vec![0, 1]);
+}
+
+fn labels(options: &[Choice], show_hidden: bool) -> Vec<String> {
+    let nodes = nodes(options);
+    let open = vec![true; nodes.len()];
+    shown(&nodes, options, &open, "", false, show_hidden)
+        .into_iter()
+        .map(|at| nodes[at].label.clone())
+        .collect()
+}
+
+#[test]
+fn a_group_is_absent_while_every_choice_in_it_is_hidden() {
+    let options = vec![
+        Choice::new("env/apt", "").within("env").hidden(),
+        Choice::new("env/dnf", "").within("env").hidden(),
+        Choice::new("shell", ""),
+    ];
+    assert_eq!(labels(&options, false), ["shell"]);
+    assert_eq!(
+        labels(&options, true),
+        ["env", "env/apt", "env/dnf", "shell"]
+    );
+}
+
+#[test]
+fn a_parent_and_its_children_are_hidden_apart() {
+    let parent = || Choice::new("parent", "");
+    let child = || Choice::new("parent/child", "").within("parent");
+    let drawn = |parent, child| labels(&[parent, child], false);
+    assert_eq!(
+        drawn(parent(), child()),
+        ["parent", "parent", "parent/child"]
+    );
+    assert_eq!(drawn(parent(), child().hidden()), ["parent"]);
+    assert_eq!(
+        drawn(parent().hidden(), child()),
+        ["parent", "parent/child"]
+    );
+    assert!(drawn(parent().hidden(), child().hidden()).is_empty());
+}
+
+#[test]
+fn a_group_whose_available_choices_are_hidden_leaves_with_the_unavailable_ones() {
+    let options = vec![
+        Choice::new("env/dnf", "").within("env").hidden(),
+        Choice::new("env/nix", "").within("env").unavailable(),
+    ];
+    let nodes = nodes(&options);
+    let open = vec![true; nodes.len()];
+    assert!(shown(&nodes, &options, &open, "", true, false).is_empty());
+    assert_eq!(shown(&nodes, &options, &open, "", true, true), vec![0, 1]);
+    assert_eq!(checkbox(&[], &nodes, &options, 0, false), "[ ] ");
+}
+
+#[test]
+fn a_group_takes_only_the_choices_that_are_visible() {
+    let options = vec![
+        Choice::new("env/dnf", "").within("env").hidden(),
+        Choice::new("env/nix", "").within("env"),
+    ];
+    let nodes = nodes(&options);
+    let mut on = Vec::new();
+    check(&mut on, &nodes, &options, 0, false);
+    assert_eq!(on, vec![1]);
+    assert_eq!(checkbox(&on, &nodes, &options, 0, false), "[x] ");
+    assert_eq!(checkbox(&on, &nodes, &options, 0, true), "[-] ");
+    check(&mut on, &nodes, &options, 0, true);
+    assert_eq!(on, vec![1, 0]);
+    check(&mut on, &nodes, &options, 0, false);
+    assert_eq!(on, vec![0]);
+    assert_eq!(checkbox(&on, &nodes, &options, 0, false), "[-] ");
 }
 
 #[test]
@@ -85,9 +158,9 @@ fn a_branch_turns_on_everything_under_it_and_off_again() {
     let options = rules();
     let nodes = nodes(&options);
     let mut on = Vec::new();
-    check(&mut on, &nodes, &options, 0);
+    check(&mut on, &nodes, &options, 0, false);
     assert_eq!(on, vec![0, 1, 2]);
-    check(&mut on, &nodes, &options, 0);
+    check(&mut on, &nodes, &options, 0, false);
     assert!(on.is_empty());
 }
 
@@ -96,11 +169,11 @@ fn a_branch_holding_some_of_what_is_on_is_neither_on_nor_off() {
     let options = rules();
     let nodes = nodes(&options);
     let mut on = Vec::new();
-    check(&mut on, &nodes, &options, 2);
-    assert_eq!(checkbox(&on, &nodes, &options, 1), "[-] ");
-    check(&mut on, &nodes, &options, 3);
-    assert_eq!(checkbox(&on, &nodes, &options, 1), "[x] ");
-    assert_eq!(checkbox(&on, &nodes, &options, 4), "[ ] ");
+    check(&mut on, &nodes, &options, 2, false);
+    assert_eq!(checkbox(&on, &nodes, &options, 1, false), "[-] ");
+    check(&mut on, &nodes, &options, 3, false);
+    assert_eq!(checkbox(&on, &nodes, &options, 1, false), "[x] ");
+    assert_eq!(checkbox(&on, &nodes, &options, 4, false), "[ ] ");
 }
 
 #[test]
@@ -129,7 +202,7 @@ fn a_filtered_answer_names_the_option_chosen_and_not_the_row_it_was_on() {
     let rows = shown(&nodes, &options, &open, "signatures", false, false);
     assert_eq!(rows, vec![5]);
     let mut on = Vec::new();
-    check(&mut on, &nodes, &options, rows[0]);
+    check(&mut on, &nodes, &options, rows[0], false);
     assert_eq!(on, vec![2]);
     assert_eq!(options[on[0]].label, "1.2.1 gpgcheck");
 }
@@ -157,11 +230,11 @@ fn an_unavailable_option_is_never_checked_and_a_branch_passes_over_it() {
     let options = partly_unavailable();
     let nodes = nodes(&options);
     let mut on = Vec::new();
-    check(&mut on, &nodes, &options, 3);
+    check(&mut on, &nodes, &options, 3, false);
     assert!(on.is_empty());
-    check(&mut on, &nodes, &options, 0);
+    check(&mut on, &nodes, &options, 0, false);
     assert_eq!(on, vec![0]);
-    assert_eq!(checkbox(&on, &nodes, &options, 1), "[x] ");
+    assert_eq!(checkbox(&on, &nodes, &options, 1, false), "[x] ");
 }
 
 #[test]
@@ -215,6 +288,7 @@ fn every_hint_fits_the_narrowest_terminal() {
                         rows: &rows,
                         open: &[true; 7],
                         on: &[],
+                        show_hidden: false,
                         filter: "",
                         legend,
                     },
@@ -271,6 +345,7 @@ fn every_hidden_legend_fits_the_default_width() {
                         rows: &rows,
                         open: &[true; 7],
                         on: &[],
+                        show_hidden: false,
                         filter: "",
                         legend: &legend,
                     },

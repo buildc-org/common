@@ -61,15 +61,28 @@ pub(crate) fn leaves(nodes: &[Node], at: usize) -> Vec<usize> {
         .collect()
 }
 
-fn choosable(nodes: &[Node], options: &[Choice], at: usize) -> Vec<usize> {
+fn visible_leaves(nodes: &[Node], options: &[Choice], at: usize, show_hidden: bool) -> Vec<usize> {
     leaves(nodes, at)
+        .into_iter()
+        .filter(|leaf| show_hidden || !options[*leaf].hidden)
+        .collect()
+}
+
+fn choosable(nodes: &[Node], options: &[Choice], at: usize, show_hidden: bool) -> Vec<usize> {
+    visible_leaves(nodes, options, at, show_hidden)
         .into_iter()
         .filter(|leaf| options[*leaf].available)
         .collect()
 }
 
-pub(crate) fn check(on: &mut Vec<usize>, nodes: &[Node], options: &[Choice], at: usize) {
-    let leaves = choosable(nodes, options, at);
+pub(crate) fn check(
+    on: &mut Vec<usize>,
+    nodes: &[Node],
+    options: &[Choice],
+    at: usize,
+    show_hidden: bool,
+) {
+    let leaves = choosable(nodes, options, at, show_hidden);
     if leaves.is_empty() {
         return;
     }
@@ -89,12 +102,19 @@ pub(crate) fn checkbox(
     nodes: &[Node],
     options: &[Choice],
     at: usize,
+    show_hidden: bool,
 ) -> &'static str {
-    let leaves = choosable(nodes, options, at);
-    match leaves.iter().filter(|leaf| on.contains(leaf)).count() {
-        0 => "[ ] ",
-        held if held == leaves.len() => "[x] ",
-        _ => "[-] ",
+    let choices = choosable(nodes, options, at, show_hidden);
+    if !choices.is_empty() && choices.iter().all(|leaf| on.contains(leaf)) {
+        return "[x] ";
+    }
+    // The group row still marks a choice that the user ticked before hiding it.
+    match choosable(nodes, options, at, true)
+        .iter()
+        .any(|leaf| on.contains(leaf))
+    {
+        true => "[-] ",
+        false => "[ ] ",
     }
 }
 
@@ -107,8 +127,8 @@ pub(crate) fn shown(
     show_hidden: bool,
 ) -> Vec<usize> {
     let kept = |at: usize| {
-        let hidden = nodes[at].at.is_some_and(|option| options[option].hidden);
-        (show_hidden || !hidden) && (!hide || !choosable(nodes, options, at).is_empty())
+        !visible_leaves(nodes, options, at, show_hidden).is_empty()
+            && (!hide || !choosable(nodes, options, at, show_hidden).is_empty())
     };
     shown_all(nodes, options, open, filter)
         .into_iter()
@@ -191,6 +211,7 @@ pub(crate) fn nest<B: Backend>(
                         rows: &rows,
                         open: &open,
                         on: &on,
+                        show_hidden,
                         filter: &filter,
                         legend: &legend,
                     },
@@ -214,8 +235,10 @@ pub(crate) fn nest<B: Backend>(
                 if let Some(at) = row {
                     match (tree[at].at.is_some(), key) {
                         (true, KeyCode::Left | KeyCode::Right) => {}
-                        (true, _) => check(&mut on, &tree, &options, at),
-                        (false, KeyCode::Char(' ')) => check(&mut on, &tree, &options, at),
+                        (true, _) => check(&mut on, &tree, &options, at, show_hidden),
+                        (false, KeyCode::Char(' ')) => {
+                            check(&mut on, &tree, &options, at, show_hidden)
+                        }
                         (false, KeyCode::Left) => open[at] = false,
                         (false, _) => open[at] = true,
                     }
@@ -243,6 +266,7 @@ pub(crate) struct Tree<'a> {
     pub(crate) rows: &'a [usize],
     pub(crate) open: &'a [bool],
     pub(crate) on: &'a [usize],
+    pub(crate) show_hidden: bool,
     pub(crate) filter: &'a str,
     pub(crate) legend: &'a str,
 }
@@ -260,6 +284,7 @@ pub(crate) fn nested(
         rows,
         open,
         on,
+        show_hidden,
         filter,
         legend,
     } = *tree;
@@ -305,7 +330,7 @@ pub(crate) fn nested(
                 false => Style::new(),
             };
             ListItem::new(Line::from(vec![
-                Span::styled(checkbox(on, nodes, options, *at), ink),
+                Span::styled(checkbox(on, nodes, options, *at, show_hidden), ink),
                 Span::styled("  ".repeat(node.depth), ink),
                 Span::styled(sign, ink),
                 Span::styled(&node.label, ink),
